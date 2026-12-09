@@ -1,0 +1,54 @@
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { createServer, review } = require('../server');
+
+test('pull on connect, push on change, submit/recall/lock, employer review', async t => {
+  const db = { data: { employees: [{ id: 'e1', name: 'Ana', contractHours: 40, startWeek: '2026-12-07', token: 'secret-token' }], weeks: {} }, save() {} };
+  const server = createServer(db).listen(0);
+  t.after(() => { server.close(); server.closeAllConnections(); });
+  await new Promise(r => server.once('listening', r));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const auth = (token = 'secret-token') => ({ authorization: `Bearer ${token}` });
+  const req = (method, path, body, token) =>
+    fetch(base + path, { method, headers: auth(token), body: body && JSON.stringify(body) })
+      .then(async r => ({ status: r.status, body: await r.json() }));
+  const put = (body, week = '2026-12-07') => req('PUT', `/api/weeks/${week}`, body);
+  const entries = [{ id: 'a', date: '2026-12-07', minutes: 480, note: 'Design review' }];
+
+  // live connection: first message is the full pull
+  const events = (await fetch(`${base}/api/events`, { headers: auth() })).body.getReader();
+  const decoder = new TextDecoder();
+  const nextPush = async () => {
+    let s = '';
+    while (!s.includes('\n\n')) s += decoder.decode((await events.read()).value);
+    return JSON.parse(s.slice(s.indexOf('data: ') + 6, s.indexOf('\n\n')));
+  };
+  assert.equal((await nextPush()).employee.name, 'Ana');
+
+  assert.equal((await req('GET', '/api/me', null, 'wrong')).status, 401);
+  assert.equal((await put({ entries }, '2026-12-08')).status, 404); // not a Monday
+  assert.equal((await put({ entries: 'nope' })).status, 400);
+  assert.equal((await put({ entries })).body.status, 'draft');
+  assert.equal((await nextPush()).weeks['2026-12-07'].entries[0].note, 'Design review'); // pushed after the change
+
+  const sub = await put({ entries, submit: true });
+  assert.equal(sub.body.status, 'submitted');
+  assert.equal(sub.body.contractMinutes, 2400);
+  assert.equal((await put({ entries, submit: false })).body.status, 'draft'); // recall
+  assert.throws(() => review(db, 'e1', '2026-12-07', 'approved')); // nothing to approve after recall
+
+  await put({ entries, submit: true });
+  assert.equal(review(db, 'e1', '2026-12-07', 'approved').status, 'approved');
+  const locked = await put({ entries: [], submit: false });
+  assert.equal(locked.status, 409); // approved weeks stay locked; the employer's copy comes back
+  assert.equal(locked.body.week.entries.length, 1);
+
+  assert.equal(review(db, 'e1', '2026-12-07', 'rejected', 'Missing Friday').comment, 'Missing Friday');
+  assert.equal((await put({ entries })).body.status, 'rejected'); // returned weeks are editable
+  assert.equal((await put({ entries, submit: true })).body.status, 'submitted');
+
+  db.data.employees[0].token = 'new-token'; // employer issues a new code: the old stream is closed
+  server.broadcast();
+  for (let r; !(r = await events.read()).done;);
+  assert.equal((await req('GET', '/api/me')).status, 401);
+});

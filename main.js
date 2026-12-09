@@ -1,0 +1,208 @@
+const { app, BrowserWindow, ipcMain, dialog, shell, clipboard, nativeTheme, powerMonitor } = require('electron');
+const path = require('node:path');
+const fs = require('node:fs');
+const os = require('node:os');
+const crypto = require('node:crypto');
+const L = require('./src/logic');
+const { createServer, review } = require('./server');
+
+if (process.env.TIMESHEET_DATA_DIR) app.setPath('userData', path.resolve(process.env.TIMESHEET_DATA_DIR));
+app.setAppUserModelId('app.timesheet.desktop');
+
+let win, local, db, server, serverError = null;
+
+// JSON file with atomic writes; an unreadable file is moved aside, never overwritten.
+function store(name, fallback) {
+  const file = path.join(app.getPath('userData'), name);
+  let data = fallback;
+  try { data = JSON.parse(fs.readFileSync(file, 'utf8')); }
+  catch (e) { if (e.code !== 'ENOENT') fs.renameSync(file, `${file}.unreadable-${Date.now()}`); }
+  return {
+    file, data,
+    save() {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(`${file}.tmp`, JSON.stringify(this.data));
+      fs.renameSync(`${file}.tmp`, file);
+    },
+  };
+}
+
+const send = (channel, data) => win?.webContents.send(channel, data);
+const notify = () => send('db-changed');
+const pushToEmployees = () => server?.broadcast();
+const colors = () => (nativeTheme.shouldUseDarkColors
+  ? { bg: '#0f1115', bar: '#171a21', symbols: '#c3c8d2' }
+  : { bg: '#f3f4f7', bar: '#ffffff', symbols: '#5b6472' });
+const newToken = () => crypto.randomBytes(24).toString('base64url');
+const lanAddresses = () => Object.values(os.networkInterfaces()).flat()
+  .filter(a => a.family === 'IPv4' && !a.internal).map(a => a.address);
+
+function startServer() {
+  if (!fs.existsSync(db.file)) db.save();
+  server?.close();
+  server?.closeAllConnections();
+  serverError = null;
+  server = createServer(db, notify);
+  server.on('error', e => {
+    serverError = e.code === 'EADDRINUSE' ? `Port ${db.data.settings.port} is already used by another program.` : e.message;
+    notify();
+  });
+  server.listen(db.data.settings.port);
+}
+
+function exportWeek(emp, ws, doc) {
+  const dir = db.data.settings.exportDir;
+  fs.mkdirSync(dir, { recursive: true });
+  const base = path.join(dir, `${L.slug(emp.name)}_${L.isoWeek(ws)}`);
+  fs.writeFileSync(`${base}.json`, JSON.stringify(L.exportJSON(emp, ws, doc), null, 2));
+  fs.writeFileSync(`${base}.csv`, L.toCSV(emp, ws, doc));
+  return dir;
+}
+
+// Employee: one long-lived connection to the employer. The first message is the full pull,
+// then the employer pushes fresh data whenever something changes. Reconnects on its own.
+let events = null;
+function connectEvents() {
+  events?.abort();
+  const creds = local.data.server;
+  if (!creds) return;
+  const ctl = (events = new AbortController());
+  let watchdog;
+  const alive = () => { clearTimeout(watchdog); watchdog = setTimeout(() => ctl.abort(), 60000); }; // server pings every 25 s
+  (async () => {
+    try {
+      alive();
+      const res = await fetch(new URL('/api/events', creds.url), { headers: { authorization: `Bearer ${creds.token}` }, signal: ctl.signal });
+      if (res.status === 401) { clearTimeout(watchdog); return send('remote-status', 'denied'); }
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      send('remote-status', 'online');
+      const decoder = new TextDecoder();
+      let buffer = '';
+      for await (const chunk of res.body) {
+        alive();
+        buffer += decoder.decode(chunk, { stream: true });
+        for (let i; (i = buffer.indexOf('\n\n')) >= 0; buffer = buffer.slice(i + 2)) {
+          const data = buffer.slice(0, i).split('\n').filter(l => l.startsWith('data: ')).map(l => l.slice(6)).join('\n');
+          if (data) send('remote-snapshot', JSON.parse(data));
+        }
+      }
+    } catch { /* offline, aborted or dropped: handled below */ }
+    clearTimeout(watchdog);
+    if (events !== ctl) return; // replaced by a newer connection
+    send('remote-status', 'offline');
+    setTimeout(() => { if (events === ctl) connectEvents(); }, 5000);
+  })();
+}
+
+function createWindow() {
+  const c = colors();
+  win = new BrowserWindow({
+    width: 1200, height: 800, minWidth: 880, minHeight: 560, show: false, backgroundColor: c.bg,
+    titleBarStyle: 'hidden', titleBarOverlay: { color: c.bar, symbolColor: c.symbols, height: 52 },
+    webPreferences: { preload: path.join(__dirname, 'preload.js'), sandbox: true, contextIsolation: true },
+  });
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  win.webContents.on('will-navigate', e => e.preventDefault());
+  win.once('ready-to-show', () => win.show());
+  win.loadFile(path.join(__dirname, 'src', 'index.html'));
+}
+
+const handle = (channel, fn) => ipcMain.handle(channel, (_e, ...args) => fn(...args));
+
+// Both roles
+handle('local:get', () => local.data);
+handle('local:save', data => {
+  local.data = data;
+  local.save();
+  nativeTheme.themeSource = data.theme || 'system';
+  if (data.role === 'employer' && !server) startServer();
+});
+handle('events:start', connectEvents);
+handle('pickDir', async () => (await dialog.showOpenDialog(win, { properties: ['openDirectory', 'createDirectory'] })).filePaths[0]);
+handle('openPath', p => { fs.mkdirSync(p, { recursive: true }); return shell.openPath(p); });
+handle('showFile', p => shell.showItemInFolder(p));
+handle('copy', text => clipboard.writeText(text));
+handle('relaunch', () => { app.relaunch(); app.exit(0); });
+
+// Employee: talk to the employer's server
+handle('remote', async (method, route, body, creds = local.data.server) => {
+  if (!creds) return { offline: true, error: 'Not connected' };
+  try {
+    const res = await fetch(new URL(route, creds.url), {
+      method,
+      body: body ? JSON.stringify(body) : undefined,
+      headers: { authorization: `Bearer ${creds.token}`, 'content-type': 'application/json' },
+      signal: AbortSignal.timeout(8000),
+    });
+    return { status: res.status, body: await res.json().catch(() => null) };
+  } catch (e) {
+    return { offline: true, error: e.message };
+  }
+});
+
+// Employer: the database lives here
+handle('db:get', () => ({ ...db.data, serverError, addresses: lanAddresses(), dbFile: db.file }));
+handle('db:saveEmployee', e => {
+  const name = String(e.name ?? '').trim().slice(0, 100), contractHours = Number(e.contractHours);
+  if (!name) return { error: 'Enter a name.' };
+  if (!(contractHours > 0 && contractHours <= 168)) return { error: 'Weekly hours must be between 0 and 168.' };
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(e.startWeek)) return { error: 'Pick a start date.' };
+  const fields = { name, contractHours, startWeek: L.mondayOf(e.startWeek) };
+  let emp = db.data.employees.find(x => x.id === e.id);
+  if (emp) Object.assign(emp, fields);
+  else db.data.employees.push(emp = { id: crypto.randomUUID(), token: newToken(), ...fields });
+  db.save();
+  pushToEmployees();
+  return emp;
+});
+handle('db:regenerate', id => {
+  const emp = db.data.employees.find(x => x.id === id);
+  emp.token = newToken();
+  db.save();
+  pushToEmployees(); // closes the old code's connection
+});
+handle('db:deleteEmployee', id => {
+  db.data.employees = db.data.employees.filter(x => x.id !== id);
+  delete db.data.weeks[id];
+  db.save();
+  pushToEmployees();
+});
+handle('db:review', (id, ws, status, comment) => {
+  let doc;
+  try { doc = review(db, id, ws, status, comment); } catch (e) { return { error: e.message }; }
+  pushToEmployees();
+  if (status !== 'approved') return {};
+  try { return { exported: exportWeek(db.data.employees.find(x => x.id === id), ws, doc) }; }
+  catch (e) { return { error: `Approved, but the export failed: ${e.message}` }; }
+});
+handle('db:settings', s => {
+  const port = Number(s.port);
+  if (!Number.isInteger(port) || port < 1024 || port > 65535) return { error: 'Port must be between 1024 and 65535.' };
+  const restart = port !== db.data.settings.port;
+  Object.assign(db.data.settings, { port, host: String(s.host ?? '').trim(), exportDir: String(s.exportDir || db.data.settings.exportDir) });
+  db.save();
+  if (restart) startServer();
+  return {};
+});
+
+if (!app.requestSingleInstanceLock()) app.quit();
+else {
+  app.on('second-instance', () => { if (win?.isMinimized()) win.restore(); win?.focus(); });
+  app.whenReady().then(() => {
+    local = store('local.json', { role: null, server: null, cache: { employee: null, weeks: {} }, dirty: {}, timer: null });
+    db = store('database.json', {
+      employees: [], weeks: {},
+      settings: { port: 4780, host: '', exportDir: path.join(app.getPath('documents'), 'Timesheets') },
+    });
+    nativeTheme.themeSource = local.data.theme || 'system';
+    nativeTheme.on('updated', () => {
+      const c = colors();
+      win?.setTitleBarOverlay({ color: c.bar, symbolColor: c.symbols });
+      win?.setBackgroundColor(c.bg);
+    });
+    powerMonitor.on('resume', () => { if (local.data.role === 'employee') connectEvents(); });
+    if (local.data.role === 'employer') startServer();
+    createWindow();
+  });
+  app.on('window-all-closed', () => app.quit());
+}

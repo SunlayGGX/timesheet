@@ -1,0 +1,38 @@
+{
+  "name": "timesheet",
+  "productName": "Timesheet",
+  "version": "0.0.1",
+  "description": "Weekly timesheets with hours debt, a timer and employer approval",
+  "author": "Timesheet",
+  "private": true,
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test",
+    "dist": "electron-builder --win"
+  },
+  "build": {
+    "appId": "app.timesheet.desktop",
+    "productName": "Timesheet",
+    "files": [
+      "main.js",
+      "preload.js",
+      "server.js",
+      "src/**"
+    ],
+    "win": {
+      "target": "nsis"
+    },
+    "nsis": {
+      "oneClick": false,
+      "artifactName": "Timesheet-Setup-${version}.${ext}",
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true
+    }
+  },
+  "devDependencies": {
+    "electron": "^45.7.0",
+    "electron-builder": "^26.18.0"
+  }
+}

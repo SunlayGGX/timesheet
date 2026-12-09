@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:">
+<title>Timesheet</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+<header class="bar">
+  <div class="brand"><span class="logo" id="logo"></span><span class="brand-name">Timesheet</span><span class="tag" id="roleTag" hidden>Employer</span></div>
+  <select id="empPick" class="emp-pick" aria-label="Employee" hidden></select>
+  <nav class="weeknav" aria-label="Week">
+    <button id="prevBtn" class="icon-btn" title="Previous week (Alt+←)" aria-label="Previous week"></button>
+    <button id="todayBtn" class="btn sm">Today</button>
+    <button id="nextBtn" class="icon-btn" title="Next week (Alt+→)" aria-label="Next week"></button>
+    <button id="weekLabel" class="weeklabel" title="Jump to a date"><span id="weekRange"></span><span id="weekNo" class="wk"></span></button>
+    <input type="date" id="datePick" tabindex="-1" aria-hidden="true">
+  </nav>
+  <span class="spacer"></span>
+  <div id="debt" class="chip debt" hidden></div>
+  <button id="reviewBtn" class="btn" hidden></button>
+  <div id="timer"></div>
+  <button id="syncBtn" class="sync" hidden></button>
+  <button id="peopleBtn" class="icon-btn" title="Employees" aria-label="Employees" hidden></button>
+  <button id="settingsBtn" class="icon-btn" title="Settings" aria-label="Settings"></button>
+</header>
+<main>
+  <section id="summary" class="card summary"></section>
+  <div id="banner"></div>
+  <div class="card gridwrap" id="gridwrap"><table class="grid" id="grid"></table></div>
+</main>
+<div id="pop" class="pop" hidden></div>
+<div id="modal" class="modal" hidden></div>
+<div id="toasts"></div>
+<script src="logic.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
