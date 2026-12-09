@@ -1,0 +1,183 @@
+<!--
+  Timesheet MSI. Built by installer/build.js from the Electron app in dist/win-unpacked.
+  Silent install: msiexec /i Timesheet-<version>-x64.msi /qn ROLE=employer|employee [INSTALLFOLDER=...] [DESKTOP_SHORTCUT=""] [FIREWALL_RULE=""]
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:fw="http://wixtoolset.org/schemas/v4/wxs/firewall">
+  <!-- UpgradeCode must never change: it is how new versions find and replace old ones. -->
+  <Package Name="Timesheet" Manufacturer="SunlayGGX" Version="$(var.Version)" Language="1033"
+           UpgradeCode="8907854E-4322-477C-9A43-CE2D0E79A9C8" Scope="perMachine">
+    <SummaryInformation Description="Timesheet $(var.Version) Setup" />
+    <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="A newer version of [ProductName] is already installed." />
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <!-- Programs and Features entry -->
+    <Icon Id="icon.ico" SourceFile="$(sys.SOURCEFILEDIR)..\build\icon.ico" />
+    <Property Id="ARPPRODUCTICON" Value="icon.ico" />
+    <Property Id="ARPURLINFOABOUT" Value="https://sunlayggx.github.io/timesheet/" />
+    <Property Id="ARPHELPLINK" Value="https://github.com/SunlayGGX/timesheet" />
+
+    <!-- Wizard choices. Remembered in the registry so upgrades keep them. -->
+    <Property Id="ROLE" Value="employee" Secure="yes">
+      <RegistrySearch Id="RememberedRole" Root="HKLM" Key="Software\Timesheet" Name="Role" Type="raw" />
+    </Property>
+    <Property Id="INSTALLFOLDER" Secure="yes">
+      <RegistrySearch Id="RememberedInstallDir" Root="HKLM" Key="Software\Timesheet" Name="InstallDir" Type="raw" />
+    </Property>
+    <Property Id="DESKTOP_SHORTCUT" Value="1" Secure="yes" />
+    <Property Id="FIREWALL_RULE" Value="1" Secure="yes" />
+
+    <StandardDirectory Id="ProgramFiles64Folder">
+      <Directory Id="INSTALLFOLDER" Name="Timesheet" />
+    </StandardDirectory>
+
+    <Feature Id="Main" Title="Timesheet" AllowAbsent="no">
+      <Files Directory="INSTALLFOLDER" Include="!(bindpath.app)\**" />
+
+      <Component Id="Settings" Directory="INSTALLFOLDER">
+        <RegistryValue Root="HKLM" Key="Software\Timesheet" Name="InstallDir" Type="string" Value="[INSTALLFOLDER]" KeyPath="yes" />
+        <RegistryValue Root="HKLM" Key="Software\Timesheet" Name="Role" Type="string" Value="[ROLE]" />
+        <!-- main.js reads this on first launch to skip the role screen -->
+        <IniFile Id="SetupRole" Action="addLine" Directory="INSTALLFOLDER" Name="setup.ini" Section="Setup" Key="Role" Value="[ROLE]" />
+        <RemoveFile Id="SetupIni" Directory="INSTALLFOLDER" Name="setup.ini" On="uninstall" />
+      </Component>
+
+      <!-- Always created: Windows only shows the app's notifications when a Start menu shortcut carries its AppUserModelID. -->
+      <Component Id="StartMenuShortcut" Directory="ProgramMenuFolder">
+        <Shortcut Id="StartMenuShortcut" Name="Timesheet" Description="Weekly timesheets, hours debt and approvals"
+                  Target="[INSTALLFOLDER]Timesheet.exe" WorkingDirectory="INSTALLFOLDER">
+          <ShortcutProperty Key="System.AppUserModel.ID" Value="app.timesheet.desktop" />
+        </Shortcut>
+        <RegistryValue Root="HKCU" Key="Software\Timesheet" Name="StartMenuShortcut" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+
+      <Component Id="DesktopShortcut" Directory="DesktopFolder" Condition="DESKTOP_SHORTCUT">
+        <Shortcut Id="DesktopShortcut" Name="Timesheet" Description="Weekly timesheets, hours debt and approvals"
+                  Target="[INSTALLFOLDER]Timesheet.exe" WorkingDirectory="INSTALLFOLDER">
+          <ShortcutProperty Key="System.AppUserModel.ID" Value="app.timesheet.desktop" />
+        </Shortcut>
+        <RegistryValue Root="HKCU" Key="Software\Timesheet" Name="DesktopShortcut" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+
+      <!-- Employer only: lets employees reach the built-in server without a firewall prompt. -->
+      <Component Id="FirewallRule" Directory="INSTALLFOLDER" Condition='ROLE = "employer" AND FIREWALL_RULE'>
+        <fw:FirewallException Id="FirewallPrivate" Name="Timesheet employer server (private networks)"
+                              Program="[INSTALLFOLDER]Timesheet.exe" Profile="private" Scope="any" />
+        <fw:FirewallException Id="FirewallDomain" Name="Timesheet employer server (domain networks)"
+                              Program="[INSTALLFOLDER]Timesheet.exe" Profile="domain" Scope="any" />
+        <RegistryValue Root="HKLM" Key="Software\Timesheet" Name="FirewallRule" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+    </Feature>
+
+    <!-- "Launch Timesheet" checkbox on the last page -->
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="Launch Timesheet" />
+    <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOX" Value="1" />
+    <SetProperty Id="WixShellExecTarget" Value="[INSTALLFOLDER]Timesheet.exe" Before="ExecuteAction" Sequence="ui" />
+    <CustomAction Id="LaunchApplication" DllEntry="WixShellExec" Impersonate="yes" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)" />
+
+    <WixVariable Id="WixUIBannerBmp" Value="$(sys.SOURCEFILEDIR)banner.bmp" />
+    <WixVariable Id="WixUIDialogBmp" Value="$(sys.SOURCEFILEDIR)dialog.bmp" />
+    <UIRef Id="TimesheetUI" />
+  </Package>
+
+  <!-- WixUI_InstallDir without the license page, plus a setup type page and an options page:
+       Welcome > Setup type > Destination folder > Options > Ready > Progress > Finish -->
+  <Fragment>
+    <UI Id="TimesheetUI">
+      <TextStyle Id="WixUI_Font_Normal" FaceName="!(loc.Advanced_Font_FaceName)" Size="!(loc.Advanced_Font_Normal_Size)" />
+      <TextStyle Id="WixUI_Font_Bigger" FaceName="!(loc.Advanced_Font_FaceName)" Size="!(loc.Advanced_Font_Bigger_Size)" />
+      <TextStyle Id="WixUI_Font_Title" FaceName="!(loc.Advanced_Font_FaceName)" Size="!(loc.Advanced_Font_Title_Size)" Bold="yes" />
+      <Property Id="DefaultUIFont" Value="WixUI_Font_Normal" />
+      <Property Id="WIXUI_INSTALLDIR" Value="INSTALLFOLDER" />
+      <Property Id="ARPNOMODIFY" Value="1" />
+
+      <DialogRef Id="BrowseDlg" />
+      <DialogRef Id="DiskCostDlg" />
+      <DialogRef Id="ErrorDlg" />
+      <DialogRef Id="FatalError" />
+      <DialogRef Id="FilesInUse" />
+      <DialogRef Id="MsiRMFilesInUse" />
+      <DialogRef Id="PrepareDlg" />
+      <DialogRef Id="ProgressDlg" />
+      <DialogRef Id="ResumeDlg" />
+      <DialogRef Id="UserExit" />
+
+      <Publish Dialog="BrowseDlg" Control="OK" Event="DoAction" Value="WixUIValidatePath_$(sys.BUILDARCHSHORT)" Order="3" Condition="NOT WIXUI_DONTVALIDATEPATH" />
+      <Publish Dialog="BrowseDlg" Control="OK" Event="SpawnDialog" Value="InvalidDirDlg" Order="4" Condition='NOT WIXUI_DONTVALIDATEPATH AND WIXUI_INSTALLDIR_VALID&lt;&gt;"1"' />
+
+      <Publish Dialog="ExitDialog" Control="Finish" Event="DoAction" Value="LaunchApplication" Order="998" Condition="WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 AND NOT Installed" />
+      <Publish Dialog="ExitDialog" Control="Finish" Event="EndDialog" Value="Return" Order="999" />
+
+      <Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="RoleDlg" Condition="NOT Installed" />
+      <Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="VerifyReadyDlg" Condition="Installed AND PATCH" />
+
+      <Publish Dialog="RoleDlg" Control="Back" Event="NewDialog" Value="WelcomeDlg" />
+      <Publish Dialog="RoleDlg" Control="Next" Event="NewDialog" Value="InstallDirDlg" />
+
+      <Publish Dialog="InstallDirDlg" Control="Back" Event="NewDialog" Value="RoleDlg" />
+      <Publish Dialog="InstallDirDlg" Control="Next" Event="SetTargetPath" Value="[WIXUI_INSTALLDIR]" Order="1" />
+      <Publish Dialog="InstallDirDlg" Control="Next" Event="DoAction" Value="WixUIValidatePath_$(sys.BUILDARCHSHORT)" Order="2" Condition="NOT WIXUI_DONTVALIDATEPATH" />
+      <Publish Dialog="InstallDirDlg" Control="Next" Event="SpawnDialog" Value="InvalidDirDlg" Order="3" Condition='NOT WIXUI_DONTVALIDATEPATH AND WIXUI_INSTALLDIR_VALID&lt;&gt;"1"' />
+      <Publish Dialog="InstallDirDlg" Control="Next" Event="NewDialog" Value="OptionsDlg" Order="4" Condition='WIXUI_DONTVALIDATEPATH OR WIXUI_INSTALLDIR_VALID="1"' />
+      <Publish Dialog="InstallDirDlg" Control="ChangeFolder" Property="_BrowseProperty" Value="[WIXUI_INSTALLDIR]" Order="1" />
+      <Publish Dialog="InstallDirDlg" Control="ChangeFolder" Event="SpawnDialog" Value="BrowseDlg" Order="2" />
+
+      <Publish Dialog="OptionsDlg" Control="Back" Event="NewDialog" Value="InstallDirDlg" />
+      <Publish Dialog="OptionsDlg" Control="Next" Event="NewDialog" Value="VerifyReadyDlg" />
+
+      <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="OptionsDlg" Order="1" Condition="NOT Installed" />
+      <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="MaintenanceTypeDlg" Order="2" Condition="Installed AND NOT PATCH" />
+      <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="WelcomeDlg" Order="2" Condition="Installed AND PATCH" />
+
+      <Publish Dialog="MaintenanceWelcomeDlg" Control="Next" Event="NewDialog" Value="MaintenanceTypeDlg" />
+      <Publish Dialog="MaintenanceTypeDlg" Control="RepairButton" Event="NewDialog" Value="VerifyReadyDlg" />
+      <Publish Dialog="MaintenanceTypeDlg" Control="RemoveButton" Event="NewDialog" Value="VerifyReadyDlg" />
+      <Publish Dialog="MaintenanceTypeDlg" Control="Back" Event="NewDialog" Value="MaintenanceWelcomeDlg" />
+
+      <Dialog Id="RoleDlg" Width="370" Height="270" Title="!(loc.InstallDirDlg_Title)">
+        <Control Id="BannerBitmap" Type="Bitmap" X="0" Y="0" Width="370" Height="44" TabSkip="no" Text="!(loc.InstallDirDlgBannerBitmap)" />
+        <Control Id="BannerLine" Type="Line" X="0" Y="44" Width="370" Height="0" />
+        <Control Id="Title" Type="Text" X="15" Y="6" Width="200" Height="15" Transparent="yes" NoPrefix="yes" Text="{\WixUI_Font_Title}Setup type" />
+        <Control Id="Description" Type="Text" X="25" Y="23" Width="280" Height="15" Transparent="yes" NoPrefix="yes" Text="Choose how [ProductName] will be used on this computer." />
+        <Control Id="RoleGroup" Type="RadioButtonGroup" X="25" Y="62" Width="80" Height="80" Property="ROLE">
+          <RadioButtonGroup Property="ROLE">
+            <RadioButton Value="employee" X="0" Y="0" Width="80" Height="12" Text="&amp;Employee" />
+            <RadioButton Value="employer" X="0" Y="62" Width="80" Height="12" Text="Em&amp;ployer" />
+          </RadioButtonGroup>
+        </Control>
+        <Control Id="EmployeeText" Type="Text" X="110" Y="62" Width="245" Height="50" NoPrefix="yes"
+                 Text="For the person logging hours. Enter hours per day, run the timer and submit each week. Connects to the employer's computer with the code they send, and keeps working offline." />
+        <Control Id="EmployerText" Type="Text" X="110" Y="124" Width="245" Height="50" NoPrefix="yes"
+                 Text="For the person approving hours. Hosts the timesheet database on this computer: add employees with their contract hours, then approve or return their weeks." />
+        <Control Id="BottomLine" Type="Line" X="0" Y="234" Width="370" Height="0" />
+        <Control Id="Back" Type="PushButton" X="180" Y="243" Width="56" Height="17" Text="!(loc.WixUIBack)" />
+        <Control Id="Next" Type="PushButton" X="236" Y="243" Width="56" Height="17" Default="yes" Text="!(loc.WixUINext)" />
+        <Control Id="Cancel" Type="PushButton" X="304" Y="243" Width="56" Height="17" Cancel="yes" Text="!(loc.WixUICancel)">
+          <Publish Event="SpawnDialog" Value="CancelDlg" />
+        </Control>
+      </Dialog>
+
+      <Dialog Id="OptionsDlg" Width="370" Height="270" Title="!(loc.InstallDirDlg_Title)">
+        <Control Id="BannerBitmap" Type="Bitmap" X="0" Y="0" Width="370" Height="44" TabSkip="no" Text="!(loc.InstallDirDlgBannerBitmap)" />
+        <Control Id="BannerLine" Type="Line" X="0" Y="44" Width="370" Height="0" />
+        <Control Id="Title" Type="Text" X="15" Y="6" Width="200" Height="15" Transparent="yes" NoPrefix="yes" Text="{\WixUI_Font_Title}Additional options" />
+        <Control Id="Description" Type="Text" X="25" Y="23" Width="280" Height="15" Transparent="yes" NoPrefix="yes" Text="Choose what Setup should add to this computer." />
+        <Control Id="Desktop" Type="CheckBox" X="25" Y="62" Width="320" Height="17" Property="DESKTOP_SHORTCUT" CheckBoxValue="1" Text="Create a &amp;desktop shortcut" />
+        <Control Id="StartMenuText" Type="Text" X="43" Y="80" Width="300" Height="12" NoPrefix="yes" Text="A Start menu shortcut is always created." />
+        <Control Id="Firewall" Type="CheckBox" X="25" Y="104" Width="320" Height="17" Property="FIREWALL_RULE" CheckBoxValue="1"
+                 Text="Allow employees to connect through Windows &amp;Firewall" HideCondition='ROLE &lt;&gt; "employer"' ShowCondition='ROLE = "employer"' />
+        <Control Id="FirewallText" Type="Text" X="43" Y="122" Width="300" Height="24" NoPrefix="yes"
+                 Text="Adds an inbound rule for Timesheet on private and domain networks. It is removed when Timesheet is uninstalled."
+                 HideCondition='ROLE &lt;&gt; "employer"' ShowCondition='ROLE = "employer"' />
+        <Control Id="BottomLine" Type="Line" X="0" Y="234" Width="370" Height="0" />
+        <Control Id="Back" Type="PushButton" X="180" Y="243" Width="56" Height="17" Text="!(loc.WixUIBack)" />
+        <Control Id="Next" Type="PushButton" X="236" Y="243" Width="56" Height="17" Default="yes" Text="!(loc.WixUINext)" />
+        <Control Id="Cancel" Type="PushButton" X="304" Y="243" Width="56" Height="17" Cancel="yes" Text="!(loc.WixUICancel)">
+          <Publish Event="SpawnDialog" Value="CancelDlg" />
+        </Control>
+      </Dialog>
+    </UI>
+
+    <UIRef Id="WixUI_Common" />
+  </Fragment>
+</Wix>

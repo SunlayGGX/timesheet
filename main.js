@@ -190,6 +190,12 @@ else {
   app.on('second-instance', () => { if (win?.isMinimized()) win.restore(); win?.focus(); });
   app.whenReady().then(() => {
     local = store('local.json', { role: null, server: null, cache: { employee: null, weeks: {} }, dirty: {}, timer: null });
+    if (!local.data.role) { // role picked in the MSI installer (setup.ini next to the exe) skips the first-run role screen
+      let ini = '';
+      try { ini = fs.readFileSync(path.join(path.dirname(process.execPath), 'setup.ini'), 'utf8'); } catch {}
+      const role = /^Role=(employer|employee)\s*$/mi.exec(ini)?.[1].toLowerCase();
+      if (role) { local.data.role = role; local.save(); }
+    }
     db = store('database.json', {
       employees: [], weeks: {},
       settings: { port: 4780, host: '', exportDir: path.join(app.getPath('documents'), 'Timesheets') },

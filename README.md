@@ -7,6 +7,18 @@ Desktop app for weekly timesheets. You pick a role on each PC the first time the
 - **Employer** – hosts the database (`database.json` in the app data folder). Add employees with their weekly contract hours, send each one their connection code, then review weeks: **Approve** or **Return…** with a comment.
 - **Employee** – pastes the connection code, then logs hours per day (one line per task, with a justification) or uses the timer. Hours debt is shown in the header. When the week is done, **Submit timesheet**. Approvals and returned weeks show up in the app and as a Windows notification.
 
+## Install
+Run `Timesheet-<version>-x64.msi`. The wizard asks for the setup type (**Employer** or **Employee**), the install folder and whether to add a desktop shortcut; for Employer it can also add a Windows Firewall rule so employees can connect. A Start menu shortcut is always created (Windows needs it for the app's notifications).
+
+Uninstall from **Settings › Apps** or **Programs and Features**. Uninstalling keeps your data (`%APPDATA%\Timesheet`, including the employer's `database.json`), so reinstalling picks up where you left off. Installing a newer version replaces the old one and keeps your earlier choices.
+
+Silent install (IT deployment):
+```
+msiexec /i Timesheet-0.0.1-x64.msi /qn ROLE=employer
+msiexec /i Timesheet-0.0.1-x64.msi /qn ROLE=employee INSTALLFOLDER="D:\Apps\Timesheet\" DESKTOP_SHORTCUT=""
+```
+`FIREWALL_RULE=""` skips the firewall rule.
+
 ## Hours debt
 Each week that has ended, or was submitted early, adds `contract hours − hours worked`. Counting starts at the employee's start week.
 Green = ahead (negative), orange = owes less than one week of contract hours, red = owes more than one week.
@@ -37,6 +49,7 @@ Each approved week is written to the export folder (default `Documents\Timesheet
 npm install
 npm start          # run
 npm test           # logic + server tests
-npm run dist       # Windows installer in dist/
+npm run dist       # dist/Timesheet-<version>-x64.msi (needs the .NET SDK 8+ for WiX)
 ```
+The MSI is defined in `installer/Timesheet.wxs`. WiX 5 is pinned in `dotnet-tools.json` and fetched automatically; it is MS-RL licensed (WiX 6 and later need an Open Source Maintenance Fee agreement).
 Set `TIMESHEET_DATA_DIR` to run a second instance with separate data (for example, an employer and an employee on one PC).
