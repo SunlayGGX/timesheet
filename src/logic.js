@@ -51,6 +51,14 @@
   }
   const debtLevel = (min, profile) => (min <= 0 ? 'good' : min <= profile.contractHours * 60 ? 'warn' : 'bad');
 
+  // Minutes the employee should have worked by the end of `now` in week `ws`: the contract spread evenly over the
+  // first `workingDays` days of the week, from Monday. Past weeks: the whole contract. Future weeks: nothing.
+  function dueSoFar(profile, doc, ws, now = today()) {
+    const days = profile.workingDays || 5;
+    const elapsed = weekDays(ws).slice(0, days).filter(d => d <= now).length;
+    return Math.round((contractMinutes(profile, doc) * elapsed) / days);
+  }
+
   // Validates lines sent by an employee app. Kept as sent (blank lines included) so server and client copies match.
   function cleanEntries(ws, entries) {
     if (!Array.isArray(entries) || entries.length > 500) throw new Error('entries must be a list of at most 500 lines');
@@ -89,11 +97,21 @@
     return '﻿' + rows.map(r => r.map(cell).join(',')).join('\r\n') + '\r\n';
   }
 
+  // "0.1.10" > "0.1.9": compares dotted version numbers part by part.
+  function isNewer(a, b) {
+    const pa = String(a).split('.').map(Number), pb = String(b).split('.').map(Number);
+    for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+      const d = (pa[i] || 0) - (pb[i] || 0);
+      if (d) return d > 0;
+    }
+    return false;
+  }
+
   const slug = s => s.normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]+/gi, '-')
     .replace(/^-+|-+$/g, '').toLowerCase() || 'employee';
 
   return {
     toISO, fromISO, addDays, today, mondayOf, weekDays, isWeekStart, isoWeek, weekNumber, weekLabel,
-    fmt, toHours, parseHours, worked, contractMinutes, debt, debtLevel, cleanEntries, exportJSON, toCSV, slug,
+    fmt, toHours, parseHours, worked, contractMinutes, debt, debtLevel, dueSoFar, cleanEntries, exportJSON, toCSV, slug, isNewer,
   };
 });

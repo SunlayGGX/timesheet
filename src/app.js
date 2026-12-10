@@ -126,11 +126,20 @@ function renderSummary() {
   }
   const doc = weekDoc(), total = L.worked(doc.entries), contract = L.contractMinutes(p, doc), left = contract - total;
   const pct = contract ? Math.min(100, (total / contract) * 100) : 0;
+  // This week only: where she stands against the contract spread over her working days, up to the end of today.
+  let pace = '';
+  const open = ['draft', 'rejected'].includes(doc.status); // submitted/approved weeks are settled: no schedule, just short or over
+  if (open && ws === L.mondayOf(L.today())) {
+    const days = p.workingDays || 5, wd = L.weekDays(ws), due = L.dueSoFar(p, doc, ws), diff = total - due;
+    const range = days > 1 ? `${day(wd[0], { weekday: 'short' })}–${day(wd[days - 1], { weekday: 'short' })}` : day(wd[0], { weekday: 'short' });
+    pace = ` · <span class="tx-${diff < 0 ? 'warn' : 'good'}" title="Target by the end of today: ${fmtH(due)} (${fmtH(Math.round(contract / days))} per working day, ${range})">${
+      diff < 0 ? `${fmtH(-diff)} behind schedule` : diff > 0 ? `${fmtH(diff)} ahead of schedule` : 'on schedule'}</span>`;
+  }
   el.innerHTML = `
     <div class="sum-hours">
       <div class="sum-total"><b>${L.fmt(total)}</b><span>of ${fmtH(contract)}${isEmployer() ? ` · ${esc(p.name)}` : ''}</span></div>
       <div class="progress${left <= 0 ? ' done' : ''}"><i style="width:${pct}%"></i></div>
-      <div class="sum-sub">${left > 0 ? `${fmtH(left)} ${ws < L.mondayOf(L.today()) ? 'short' : 'left this week'}` : left < 0 ? `${fmtH(-left)} over contract` : 'Contract hours complete'}</div>
+      <div class="sum-sub">${left > 0 ? `${fmtH(left)} ${!open || ws < L.mondayOf(L.today()) ? 'short' : 'left to complete the week'}` : left < 0 ? `${fmtH(-left)} over contract` : 'Contract hours complete'}${pace}</div>
     </div>
     <div class="sum-status"><span class="status s-${doc.status}">${STATUS[doc.status]}</span><span class="sum-meta">${statusMeta(doc)}</span></div>
     <div class="sum-actions">${summaryButtons(doc)}</div>`;
@@ -234,11 +243,25 @@ function bindGrid() {
     renderDebt();
     renderDayTotals();
   });
+  grid.addEventListener('focusin', e => {
+    if (e.target.dataset?.col === 'h') e.target.dataset.was = L.parseHours(e.target.value) ?? 0;
+  });
   grid.addEventListener('focusout', e => {
     const inp = e.target;
     if (inp.dataset?.col !== 'h') return;
     const entry = weekDoc().entries.find(x => x.id === inp.closest('tr').dataset.id);
-    if (entry) { inp.value = L.fmt(entry.minutes); inp.classList.remove('invalid'); }
+    if (!entry) return;
+    // Typing "25" passes through a valid "2": never keep a half-typed value, go back to what the cell held before.
+    if (inp.classList.contains('invalid')) {
+      toast(`“${inp.value.trim()}” isn't a valid number of hours. Use 0 to 24, like 7:30 or 7.5.`, 'bad');
+      entry.minutes = Number(inp.dataset.was) || 0;
+      markDirty(ws);
+      renderSummary();
+      renderDebt();
+      renderDayTotals();
+    }
+    inp.value = L.fmt(entry.minutes);
+    inp.classList.remove('invalid');
   });
   grid.addEventListener('keydown', e => {
     const inp = e.target, dir = { ArrowDown: 1, Enter: e.shiftKey ? -1 : 1, ArrowUp: -1 }[e.key];
@@ -473,7 +496,7 @@ function stopTimer() {
 function openConnect(first) {
   const { el, close } = modal(`
     <h2>Connect to your employer</h2>
-    <p class="muted">Paste the connection code your employer sent you. It looks like <code>http://192.168.1.20:4780#…</code></p>
+    <p class="muted">Paste the connection code your employer sent you. It looks like <code>http://OFFICE-PC:4780#…</code></p>
     <form>
       <label class="field"><span>Connection code</span><input id="code" spellcheck="false" autocomplete="off" autofocus></label>
       <div class="err"></div>
@@ -529,6 +552,20 @@ function pickTheme(e) {
   for (const x of b.parentElement.children) x.setAttribute('aria-checked', x === b);
 }
 
+// Settings block shared by both roles: check GitHub for a newer release and offer its installer.
+const updateBlock = () => `<h3>Updates</h3><div class="update-row"><button class="btn sm" data-act="update">Check for updates</button><span class="update-msg muted"></span></div>`;
+async function updateClick(e, el) {
+  const act = e.target.closest('[data-act]')?.dataset.act;
+  if (act === 'getUpdate') return call('update:open');
+  if (act !== 'update') return;
+  const msg = el.querySelector('.update-msg');
+  msg.textContent = 'Checking…';
+  const r = await call('update:check');
+  msg.innerHTML = r.error ? esc(r.error) : r.newer
+    ? `Version ${esc(r.latest)} is available (you have ${esc(r.current)}). <button class="btn link" data-act="getUpdate">Download the installer</button>`
+    : `You have the latest version (${esc(r.current)}).`;
+}
+
 function openEmployeeSettings() {
   const p = local.cache.employee;
   const st = !local.server ? ['off', 'Not connected'] : online === true ? ['good', `Connected to <code>${esc(local.server.url)}</code>`]
@@ -536,15 +573,17 @@ function openEmployeeSettings() {
   const { el } = modal(`
     <h2>Settings</h2>
     <h3>Your contract</h3>
-    <dl class="kv"><dt>Name</dt><dd>${esc(p?.name ?? '—')}</dd><dt>Weekly hours</dt><dd>${p ? `${p.contractHours} h` : '—'}</dd><dt>Hours debt counted from</dt><dd>${p ? longDate(p.startWeek) : '—'}</dd></dl>
+    <dl class="kv"><dt>Name</dt><dd>${esc(p?.name ?? '—')}</dd><dt>Weekly hours</dt><dd>${p ? `${p.contractHours} h over ${p.workingDays || 5} days` : '—'}</dd><dt>Hours debt counted from</dt><dd>${p ? longDate(p.startWeek) : '—'}</dd></dl>
     <p class="hint">Set by your employer.</p>
     <h3>Connection</h3>
     <div class="status-line ${st[0]}"><span class="dot"></span><span>${st[1]}</span></div>
     <p class="hint">Everything you do is saved on this computer first and sent to your employer when connected.</p>
     ${themePicker()}
+    ${updateBlock()}
     <div class="modal-actions"><button class="btn link" data-act="role">Switch role…</button><span class="spacer"></span><button class="btn" data-act="code">Change connection code</button><button class="btn primary" data-close autofocus>Done</button></div>`);
   el.onclick = e => {
     pickTheme(e);
+    updateClick(e, el);
     const act = e.target.closest('[data-act]')?.dataset.act;
     if (act === 'code') openConnect(false);
     if (act === 'role') switchRole();
@@ -556,7 +595,7 @@ function openEmployeeSettings() {
 const pendingReviews = () => db.employees
   .flatMap(e => Object.entries(db.weeks[e.id] ?? {}).filter(([, d]) => d.status === 'submitted').map(([w]) => ({ e, w })))
   .sort((a, b) => a.w.localeCompare(b.w));
-const connCode = e => `http://${db.settings.host || db.addresses[0] || 'localhost'}:${db.settings.port}#${e.token}`;
+const connCode = e => `http://${db.address}:${db.settings.port}#${e.token}`;
 
 function openQueue(anchor) {
   const items = pendingReviews();
@@ -596,7 +635,7 @@ function openEmployees() {
     <div class="people">${db.employees.map(e => `
       <div class="person" data-id="${esc(e.id)}">
         <span class="avatar">${esc(initials(e.name))}</span>
-        <span class="pinfo"><b>${esc(e.name)}</b><small>${e.contractHours} h / week · hours debt from ${longDate(e.startWeek)}</small></span>
+        <span class="pinfo"><b>${esc(e.name)}</b><small>${e.contractHours} h / week over ${e.workingDays || 5} days · hours debt from ${longDate(e.startWeek)}</small></span>
         <button class="btn sm" data-act="copy">${ico('copy')} Copy code</button>
         <button class="btn sm" data-act="edit">Edit</button>
       </div>`).join('') || '<div class="empty-sm">No employees yet.</div>'}
@@ -618,16 +657,17 @@ function editEmployee(emp) {
       <label class="field"><span>Full name</span><input id="fName" value="${esc(emp?.name)}" maxlength="100" required autofocus></label>
       <div class="row2">
         <label class="field"><span>Contract hours per week</span><input id="fHours" type="number" min="0.25" max="168" step="0.25" value="${emp?.contractHours ?? 40}" required></label>
-        <label class="field"><span>Count hours debt from</span><input id="fStart" type="date" value="${emp?.startWeek ?? L.mondayOf(L.today())}" required></label>
+        <label class="field"><span>Working days per week</span><input id="fDays" type="number" min="1" max="7" step="1" value="${emp?.workingDays ?? 5}" required></label>
       </div>
-      <p class="hint">Hours debt starts on the Monday of that week. Changing the contract doesn't alter weeks already submitted.</p>
+      <label class="field"><span>Count hours debt from</span><input id="fStart" type="date" value="${emp?.startWeek ?? L.mondayOf(L.today())}" required></label>
+      <p class="hint">The weekly hours are spread evenly over the working days, from Monday (5 days = Monday to Friday); the employee sees whether they are ahead or behind that schedule during the week. Hours debt starts on the Monday of the chosen week. Changing the contract doesn't alter weeks already submitted.</p>
       ${emp ? '<div class="danger-zone"><button type="button" class="btn link" data-act="regen">New connection code…</button><button type="button" class="btn link danger" data-act="del">Delete employee…</button></div>' : ''}
       <div class="err"></div>
       <div class="modal-actions"><button type="button" class="btn" data-act="back">Cancel</button><button class="btn primary">${emp ? 'Save' : 'Add employee'}</button></div>
     </form>`);
   el.querySelector('form').onsubmit = async e => {
     e.preventDefault();
-    const r = await call('db:saveEmployee', { id: emp?.id, name: el.querySelector('#fName').value, contractHours: Number(el.querySelector('#fHours').value), startWeek: el.querySelector('#fStart').value });
+    const r = await call('db:saveEmployee', { id: emp?.id, name: el.querySelector('#fName').value, contractHours: Number(el.querySelector('#fHours').value), workingDays: Number(el.querySelector('#fDays').value), startWeek: el.querySelector('#fStart').value });
     if (r.error) return (el.querySelector('.err').textContent = r.error);
     await reloadDb();
     empId = r.id;
@@ -655,33 +695,44 @@ function editEmployee(emp) {
 }
 
 function openEmployerSettings() {
-  const s = db.settings, addr = s.host || db.addresses[0] || 'localhost';
+  const s = db.settings, mode = s.adapter ?? (s.host ? 'custom' : '');
+  const gone = mode && mode !== 'custom' && !db.adapters.some(a => a.name === mode); // saved adapter is unplugged
+  const opt = (value, label) => `<option value="${esc(value)}"${value === mode ? ' selected' : ''}>${esc(label)}</option>`;
   const { el, close } = modal(`
     <h2>Settings</h2>
     <h3>Server</h3>
-    <div class="status-line ${db.serverError ? 'bad' : 'good'}"><span class="dot"></span><span>${db.serverError ? esc(db.serverError) : `Running — employees connect to <code>http://${esc(addr)}:${s.port}</code>`}</span></div>
+    <div class="status-line ${db.serverError ? 'bad' : 'good'}"><span class="dot"></span><span>${db.serverError ? esc(db.serverError) : `Running — employees connect to <code>http://${esc(db.address)}:${s.port}</code>`}</span></div>
     <div class="row2">
-      <label class="field"><span>Address employees use</span><input id="sHost" value="${esc(s.host)}" placeholder="${esc(db.addresses[0] || 'localhost')}"></label>
+      <label class="field"><span>Employees reach this PC by</span><select id="sAdapter">
+        ${opt('', `Computer name — ${db.hostname} (recommended)`)}
+        ${db.adapters.map(a => opt(a.name, `${a.name} — ${a.addresses.join(', ')}`)).join('')}
+        ${gone ? opt(mode, `${mode} — not connected`) : ''}
+        ${opt('custom', 'Custom address…')}
+      </select></label>
       <label class="field"><span>Port</span><input id="sPort" type="number" min="1024" max="65535" value="${s.port}"></label>
     </div>
-    <p class="hint">Found on this PC: ${esc(db.addresses.join(', ') || 'no network')}. Leave the address empty to use the first one. For staff outside the office use a VPN address (e.g. Tailscale) — don't open this port to the internet. Changing the address or port means sending new codes.</p>
+    <label class="field" id="sHostRow"${mode === 'custom' ? '' : ' hidden'}><span>Custom address</span><input id="sHost" value="${esc(s.host)}" placeholder="e.g. office-pc.example.com or a VPN address"></label>
+    <p class="hint">The computer name keeps working when this PC changes network (VPN on or off, another Wi-Fi). An adapter's address stops working when that address changes. For staff outside the office use a VPN (e.g. Tailscale) — don't open this port to the internet. Changing this or the port means sending new codes.</p>
     <h3>Approved timesheets</h3>
     <p class="hint">Each approved week is saved here as JSON and CSV, ready to import into payroll or your ERP.</p>
     <div class="pathrow"><input id="sExport" value="${esc(s.exportDir)}" readonly><button class="btn sm" data-act="browse">Browse…</button><button class="btn sm" data-act="open">Open</button></div>
     <h3>Database</h3>
     <div class="pathrow"><input value="${esc(db.dbFile)}" readonly><button class="btn sm" data-act="showDb">Show</button></div>
     ${themePicker()}
+    ${updateBlock()}
     <div class="err"></div>
     <div class="modal-actions"><button class="btn link" data-act="role">Switch role…</button><span class="spacer"></span><button class="btn" data-close>Cancel</button><button class="btn primary" data-act="save">Save</button></div>`, { wide: true });
+  el.querySelector('#sAdapter').onchange = e => { el.querySelector('#sHostRow').hidden = e.target.value !== 'custom'; };
   el.onclick = async e => {
     pickTheme(e);
+    updateClick(e, el);
     const act = e.target.closest('[data-act]')?.dataset.act;
     if (act === 'browse') { const d = await call('pickDir'); if (d) el.querySelector('#sExport').value = d; }
     if (act === 'open') call('openPath', el.querySelector('#sExport').value);
     if (act === 'showDb') call('showFile', db.dbFile);
     if (act === 'role') switchRole();
     if (act === 'save') {
-      const r = await call('db:settings', { host: el.querySelector('#sHost').value, port: Number(el.querySelector('#sPort').value), exportDir: el.querySelector('#sExport').value });
+      const r = await call('db:settings', { adapter: el.querySelector('#sAdapter').value, host: el.querySelector('#sHost').value, port: Number(el.querySelector('#sPort').value), exportDir: el.querySelector('#sExport').value });
       if (r.error) return (el.querySelector('.err').textContent = r.error);
       await reloadDb();
       close();

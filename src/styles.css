@@ -301,12 +301,12 @@ tr:hover .del, tr:focus-within .del { opacity: 1; }
 .dialog-body p:first-child { margin-top: 12px; }
 .field { display: flex; flex-direction: column; gap: 5px; margin-top: 12px; }
 .field > span { font-size: 12px; font-weight: 600; color: var(--label); }
-.field input, .field textarea, .pathrow input, .timer-pop input {
+.field input, .field select, .field textarea, .pathrow input, .timer-pop input {
   height: 36px; padding: 0 11px; border: 1px solid var(--line); border-radius: 8px; background: var(--input);
   font: inherit; color: inherit; outline: none; transition: border-color .12s, box-shadow .12s;
 }
 .field textarea { height: 96px; padding: 9px 11px; resize: vertical; }
-.field input:focus, .field textarea:focus, .timer-pop input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(67, 97, 238, .15); }
+.field input:focus, .field select:focus, .field textarea:focus, .timer-pop input:focus { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(67, 97, 238, .15); }
 .row2 { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .pathrow { display: flex; gap: 6px; align-items: center; }
 .pathrow input { flex: 1; min-width: 0; height: 30px; font-size: 12.5px; color: var(--muted); background: var(--subtle); }
@@ -354,3 +354,4 @@ tr:hover .del, tr:focus-within .del { opacity: 1; }
 /* ---------- narrow windows ---------- */
 @media (max-width: 1240px) { .brand-name, .tag { display: none; } }
 @media (max-width: 1020px) { .debt .lbl, .timer-start .lbl, #reviewBtn .lbl, .sync .lbl, .wk { display: none; } .summary { gap: 16px; } }
+.update-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }

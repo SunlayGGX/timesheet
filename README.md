@@ -19,6 +19,12 @@ msiexec /i Timesheet-0.0.1-x64.msi /qn ROLE=employee INSTALLFOLDER="D:\Apps\Time
 ```
 `FIREWALL_RULE=""` skips the firewall rule.
 
+## This week
+The week summary shows the hours left to complete the week and, during the week, whether the employee is ahead or behind schedule: the weekly hours are spread evenly over the employee's working days (set by the employer, 1 to 7, counted from Monday; 5 = Monday to Friday), and the target runs to the end of today.
+
+## Updates
+Settings › Updates › **Check for updates** compares the installed version with the latest GitHub release and offers its installer. Installing it upgrades in place and keeps your data and setup choices.
+
 ## Hours debt
 Each week that has ended, or was submitted early, adds `contract hours − hours worked`. Counting starts at the employee's start week.
 Green = ahead (negative), orange = owes less than one week of contract hours, red = owes more than one week.
@@ -36,7 +42,8 @@ Green = ahead (negative), orange = owes less than one week of contract hours, re
 Settings → Appearance: System (follows Windows), Light or Dark.
 
 ## Network
-The employer's app listens on port 4780 (Settings to change it). Allow it on **private networks** when Windows Firewall asks.
+The employer's app listens on port 4780 on every network adapter (Settings to change the port). The installer adds the Windows Firewall rule for it.
+The connection code uses the **computer name** by default, so it keeps working when the employer's PC changes network (VPN on or off, another Wi-Fi). In Settings › Server you can instead pick a network adapter (its current IPv4 or IPv6 address goes in the code) or type a custom address. Changing it means sending new codes.
 Employees on the same network connect directly. Remote employees need a VPN such as Tailscale. Do not open the port to the internet: the traffic is plain HTTP.
 
 ## Plugging into other software

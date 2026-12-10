@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const crypto = require('node:crypto');
 const L = require('./src/logic');
-const { createServer, review } = require('./server');
+const { createServer, review, adapters, publicAddress } = require('./server');
 
 if (process.env.TIMESHEET_DATA_DIR) app.setPath('userData', path.resolve(process.env.TIMESHEET_DATA_DIR));
 app.setAppUserModelId('app.timesheet.desktop');
@@ -34,8 +34,6 @@ const colors = () => (nativeTheme.shouldUseDarkColors
   ? { bg: '#0f1115', bar: '#171a21', symbols: '#c3c8d2' }
   : { bg: '#f3f4f7', bar: '#ffffff', symbols: '#5b6472' });
 const newToken = () => crypto.randomBytes(24).toString('base64url');
-const lanAddresses = () => Object.values(os.networkInterfaces()).flat()
-  .filter(a => a.family === 'IPv4' && !a.internal).map(a => a.address);
 
 function startServer() {
   if (!fs.existsSync(db.file)) db.save();
@@ -124,6 +122,22 @@ handle('showFile', p => shell.showItemInFolder(p));
 handle('copy', text => clipboard.writeText(text));
 handle('relaunch', () => { app.relaunch(); app.exit(0); });
 
+// Check for updates: compare this build with the latest GitHub release. Only the release link it found can be opened.
+let updateUrl = null;
+handle('update:check', async () => {
+  try {
+    const r = await fetch('https://api.github.com/repos/SunlayGGX/timesheet/releases/latest',
+      { headers: { accept: 'application/vnd.github+json', 'user-agent': 'Timesheet' }, signal: AbortSignal.timeout(8000) });
+    if (!r.ok) return { error: `Could not check for updates (GitHub answered ${r.status}).` };
+    const rel = await r.json(), latest = String(rel.tag_name ?? '').replace(/^v/, ''), current = app.getVersion();
+    updateUrl = rel.assets?.find(a => a.name.endsWith('.msi'))?.browser_download_url ?? rel.html_url;
+    return { current, latest, newer: L.isNewer(latest, current) };
+  } catch {
+    return { error: 'Could not reach GitHub. Check the internet connection and try again.' };
+  }
+});
+handle('update:open', () => updateUrl?.startsWith('https://github.com/') && shell.openExternal(updateUrl));
+
 // Employee: talk to the employer's server
 handle('remote', async (method, route, body, creds = local.data.server) => {
   if (!creds) return { offline: true, error: 'Not connected' };
@@ -141,13 +155,17 @@ handle('remote', async (method, route, body, creds = local.data.server) => {
 });
 
 // Employer: the database lives here
-handle('db:get', () => ({ ...db.data, serverError, addresses: lanAddresses(), dbFile: db.file }));
+handle('db:get', () => ({
+  ...db.data, serverError, dbFile: db.file, hostname: os.hostname(), adapters: adapters(os.networkInterfaces()),
+  address: publicAddress(db.data.settings, os.networkInterfaces(), os.hostname()),
+}));
 handle('db:saveEmployee', e => {
-  const name = String(e.name ?? '').trim().slice(0, 100), contractHours = Number(e.contractHours);
+  const name = String(e.name ?? '').trim().slice(0, 100), contractHours = Number(e.contractHours), workingDays = Number(e.workingDays);
   if (!name) return { error: 'Enter a name.' };
   if (!(contractHours > 0 && contractHours <= 168)) return { error: 'Weekly hours must be between 0 and 168.' };
+  if (!(Number.isInteger(workingDays) && workingDays >= 1 && workingDays <= 7)) return { error: 'Working days must be a whole number from 1 to 7.' };
   if (!/^\d{4}-\d{2}-\d{2}$/.test(e.startWeek)) return { error: 'Pick a start date.' };
-  const fields = { name, contractHours, startWeek: L.mondayOf(e.startWeek) };
+  const fields = { name, contractHours, workingDays, startWeek: L.mondayOf(e.startWeek) };
   let emp = db.data.employees.find(x => x.id === e.id);
   if (emp) Object.assign(emp, fields);
   else db.data.employees.push(emp = { id: crypto.randomUUID(), token: newToken(), ...fields });
@@ -179,7 +197,9 @@ handle('db:settings', s => {
   const port = Number(s.port);
   if (!Number.isInteger(port) || port < 1024 || port > 65535) return { error: 'Port must be between 1024 and 65535.' };
   const restart = port !== db.data.settings.port;
-  Object.assign(db.data.settings, { port, host: String(s.host ?? '').trim(), exportDir: String(s.exportDir || db.data.settings.exportDir) });
+  const adapter = String(s.adapter ?? ''), host = String(s.host ?? '').trim();
+  if (adapter === 'custom' && !host) return { error: 'Type the custom address, or pick another option.' };
+  Object.assign(db.data.settings, { port, adapter, host, exportDir: String(s.exportDir || db.data.settings.exportDir) });
   db.save();
   if (restart) startServer();
   return {};

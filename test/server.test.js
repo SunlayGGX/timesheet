@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { createServer, review } = require('../server');
+const { createServer, review, publicAddress } = require('../server');
 
 test('pull on connect, push on change, submit/recall/lock, employer review', async t => {
   const db = { data: { employees: [{ id: 'e1', name: 'Ana', contractHours: 40, startWeek: '2026-12-07', token: 'secret-token' }], weeks: {} }, save() {} };
@@ -51,4 +51,19 @@ test('pull on connect, push on change, submit/recall/lock, employer review', asy
   server.broadcast();
   for (let r; !(r = await events.read()).done;);
   assert.equal((await req('GET', '/api/me')).status, 401);
+});
+
+test('connection code address: computer name by default, adapter address or custom on request', () => {
+  const ifaces = {
+    Ethernet: [{ address: 'fe80::1', internal: false }, { address: '192.168.1.20', internal: false }],
+    Tailscale: [{ address: 'fd7a:115c::5', internal: false }],
+    'Loopback Pseudo-Interface 1': [{ address: '127.0.0.1', internal: true }],
+  };
+  assert.equal(publicAddress({}, ifaces, 'OFFICE-PC'), 'OFFICE-PC');
+  assert.equal(publicAddress({ adapter: '' }, ifaces, 'OFFICE-PC'), 'OFFICE-PC');
+  assert.equal(publicAddress({ adapter: 'Ethernet' }, ifaces, 'OFFICE-PC'), '192.168.1.20'); // IPv4 first, never link-local
+  assert.equal(publicAddress({ adapter: 'Tailscale' }, ifaces, 'OFFICE-PC'), '[fd7a:115c::5]'); // IPv6 bracketed for the URL
+  assert.equal(publicAddress({ adapter: 'Wi-Fi' }, ifaces, 'OFFICE-PC'), 'OFFICE-PC'); // unplugged adapter: fall back
+  assert.equal(publicAddress({ adapter: 'custom', host: 'pc.example.com' }, ifaces, 'OFFICE-PC'), 'pc.example.com');
+  assert.equal(publicAddress({ host: '10.0.0.5' }, ifaces, 'OFFICE-PC'), '10.0.0.5'); // settings saved before "adapter" existed
 });

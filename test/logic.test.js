@@ -48,3 +48,21 @@ test('CSV export escapes text and blocks formulas', () => {
   assert.match(csv, /"'=cmd, ""quoted"""/);
   assert.match(csv, /Zoé,2026-12-07,1\.5,90,/);
 });
+
+test('week schedule: contract spread over working days from Monday, counted to the end of today', () => {
+  const p = { contractHours: 37.5, workingDays: 5 }, ws = '2026-12-07';
+  assert.equal(L.dueSoFar(p, null, ws, '2026-12-06'), 0); // week not started
+  assert.equal(L.dueSoFar(p, null, ws, '2026-12-07'), 450); // Monday: 7:30
+  assert.equal(L.dueSoFar(p, null, ws, '2026-12-09'), 1350); // Wednesday: 22:30
+  assert.equal(L.dueSoFar(p, null, ws, '2026-12-12'), 2250); // Saturday: whole contract
+  assert.equal(L.dueSoFar({ contractHours: 32, workingDays: 4 }, null, ws, '2026-12-10'), 1920); // Thursday, 4-day week: all 32 h
+  assert.equal(L.dueSoFar({ contractHours: 40 }, { contractMinutes: 2100 }, ws, '2026-12-08'), 840); // default 5 days, submitted contract
+});
+
+test('update check compares versions part by part', () => {
+  assert.equal(L.isNewer('0.0.2', '0.0.1'), true);
+  assert.equal(L.isNewer('0.1.10', '0.1.9'), true);
+  assert.equal(L.isNewer('0.0.1', '0.0.1'), false);
+  assert.equal(L.isNewer('0.0.1', '0.1.0'), false);
+  assert.equal(L.isNewer('1.0', '0.9.9'), true);
+});

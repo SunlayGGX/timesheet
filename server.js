@@ -27,8 +27,8 @@ function readBody(req) {
 }
 
 const snapshot = (db, emp) => {
-  const { id, name, contractHours, startWeek } = emp;
-  return { employee: { id, name, contractHours, startWeek }, weeks: db.data.weeks[emp.id] ?? {} };
+  const { id, name, contractHours, workingDays = 5, startWeek } = emp;
+  return { employee: { id, name, contractHours, workingDays, startWeek }, weeks: db.data.weeks[emp.id] ?? {} };
 };
 
 function createServer(db, onChange = () => {}) {
@@ -99,4 +99,19 @@ function review(db, empId, ws, status, comment = '') {
   return doc;
 }
 
-module.exports = { createServer, review };
+// Network adapters with addresses employees can use (link-local IPv6 needs a zone id, so it is left out).
+const adapters = ifaces => Object.entries(ifaces)
+  .map(([name, list]) => ({ name, addresses: list.filter(a => !a.internal && !a.address.startsWith('fe80')).map(a => a.address) }))
+  .filter(a => a.addresses.length);
+
+// The host part of the connection code. Default: the computer name, which keeps working when the IP changes
+// (VPN on or off, other Wi-Fi). Or the current address of a chosen adapter, or a custom address.
+function publicAddress({ adapter, host }, ifaces, hostname) {
+  const mode = adapter ?? (host ? 'custom' : ''); // settings from before 0.0.1 only had "host"
+  if (mode === 'custom' && host) return host;
+  const ips = adapters(ifaces).find(a => a.name === mode)?.addresses ?? [];
+  const ip = ips.find(a => !a.includes(':')) ?? ips[0];
+  return !ip ? hostname : ip.includes(':') ? `[${ip}]` : ip;
+}
+
+module.exports = { createServer, review, adapters, publicAddress };
