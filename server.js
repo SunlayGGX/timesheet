@@ -32,10 +32,12 @@ const grantsOf = (db, empId) => (db.data.grants ?? []).filter(g => g.employeeId 
 
 // Everything an employee app needs: contract, weeks, the company calendar, leave grants and requests, limits.
 const snapshot = (db, emp, holidays = {}) => {
-  const { id, name, contractHours, workingDays = 5, vacationHours = 0, illnessHours = 0, debtLimits = true } = emp;
+  const { id, name, debtLimits = true } = emp, c = L.currentContract(emp);
   const s = db.data.settings ?? {};
   return {
-    employee: { id, name, contractHours, workingDays, startDate: L.startOf(emp), vacationHours, illnessHours, debtLimits },
+    // contractHours...illnessHours: the current contract, for employee apps older than 0.2.0
+    employee: { id, name, startDate: L.startOf(emp), contracts: L.contracts(emp), debtLimits,
+      contractHours: c.hours, workingDays: c.workingDays, vacationHours: c.vacationHours, illnessHours: c.illnessHours },
     weeks: db.data.weeks[emp.id] ?? {},
     holidays,
     grants: grantsOf(db, emp.id),
@@ -127,10 +129,10 @@ function createServer(db, { key, cert }, { onChange = () => {}, holidays = () =>
       if (!through || (old.approvedThrough && through < old.approvedThrough)) through = old.approvedThrough || null;
       const doc = { ...old, entries, updatedAt: new Date().toISOString() };
       if ((through || '') > (old.submittedThrough || '')) {
-        Object.assign(doc, { submittedAt: doc.updatedAt, rejected: false, contractMinutes: old.contractMinutes ?? Math.round(emp.contractHours * 60) });
+        Object.assign(doc, { submittedAt: doc.updatedAt, rejected: false });
       }
       if (through) doc.submittedThrough = through;
-      else { delete doc.submittedThrough; delete doc.submittedAt; delete doc.contractMinutes; }
+      else { delete doc.submittedThrough; delete doc.submittedAt; }
 
       const text = v => (typeof v === 'string' ? v.slice(0, 500) : '');
       const g = body.goals ?? {}, og = old.goals ?? {};
@@ -178,10 +180,10 @@ function reviewRequest(db, id, status, comment = '', holidays = {}) {
   Object.assign(r, { status, comment: String(comment).slice(0, 2000), reviewedAt: new Date().toISOString(), filled: 0 });
   const weeks = (db.data.weeks[emp.id] ??= {});
   for (let d = r.from; status === 'approved' && d <= r.to; d = L.addDays(d, 1)) {
-    if (!L.isWorkingDay(emp, d) || d < L.startOf(emp) || holidays[d]) continue;
+    if (!L.isWorkingDay(emp, d) || holidays[d]) continue;
     const ws = L.mondayOf(d), doc = L.normalizeWeek((weeks[ws] ??= { entries: [] }), ws);
     if (L.dayApproved(doc, d)) continue;
-    const minutes = Math.min(L.dailyShare(emp, doc), L.balances(emp, weeks, grantsOf(db, emp.id), d).vacation, L.DAY_MAX - L.dayTotal(doc.entries, d));
+    const minutes = Math.min(L.dailyShare(emp, d), L.balances(emp, weeks, grantsOf(db, emp.id), d).vacation, L.DAY_MAX - L.dayTotal(doc.entries, d));
     if (minutes <= 0) continue;
     doc.entries.push({ id: crypto.randomUUID(), date: d, minutes, note: r.note ? `Vacation — ${r.note}` : 'Vacation', kind: 'vacation' });
     r.filled += minutes;

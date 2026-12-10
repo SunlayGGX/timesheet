@@ -1,10 +1,10 @@
 # Timesheet
 
-**[Download for Windows (v0.1.1)](https://sunlayggx.github.io/timesheet/)**
+**[Download for Windows (v0.2.0)](https://sunlayggx.github.io/timesheet/)**
 
 Desktop app for weekly timesheets. You pick a role on each PC the first time the app opens.
 
-- **Employer** – hosts the database (`database.json` in the app data folder). Add employees with their contract (weekly hours, working days, start date, yearly vacation and illness hours), send each one their connection code, then review submitted days: **Approve** or **Return…** with a comment. Sets the company rules (holiday calendar, given days, vacation notice, hours debt limits), gives extra hours, and approves vacation requests.
+- **Employer** – hosts the database (`database.json` in the app data folder). Add employees with their contract (weekly hours, working days, start date, yearly vacation and illness hours), and schedule contract changes, send each one their connection code, then review submitted days: **Approve** or **Return…** with a comment. Sets the company rules (holiday calendar, given days, vacation notice, hours debt limits), gives extra hours, and approves vacation requests.
 - **Employee** – pastes the connection code, then logs hours per day (one line per task, with a justification) or uses the timer. Submits day by day or at the end of the week. Fills days with illness leave or free hours, requests vacation, and sees the leave left. Approvals, returns and vacation answers show up in the app and as a Windows notification.
 
 ## Install
@@ -14,8 +14,8 @@ Uninstall from **Settings › Apps** or **Programs and Features**. Uninstalling 
 
 Silent install (IT deployment):
 ```
-msiexec /i Timesheet-0.1.1-x64.msi /qn ROLE=employer
-msiexec /i Timesheet-0.1.1-x64.msi /qn ROLE=employee INSTALLFOLDER="D:\Apps\Timesheet\" DESKTOP_SHORTCUT=""
+msiexec /i Timesheet-0.2.0-x64.msi /qn ROLE=employer
+msiexec /i Timesheet-0.2.0-x64.msi /qn ROLE=employee INSTALLFOLDER="D:\Apps\Timesheet\" DESKTOP_SHORTCUT=""
 ```
 `FIREWALL_RULE=""` skips the firewall rule.
 
@@ -28,14 +28,19 @@ Settings › Updates › **Check for updates** compares the installed version wi
 ## Submitting day by day
 **Submit through <day>** sends every open day up to the last one with hours (today at the latest; the whole week once it is over). Later days stay open and go with the next submission, so an employee can submit each evening. Each submitted day is rounded to the nearest 15 minutes (the difference goes on the day's last work line); days left open are rounded the same way once they are over. The employer approves the submitted days, or returns them with a comment; approved days are locked. A day can't hold more than 24 h, holidays and leave included.
 
+## Contracts
+Each employee keeps every contract they had. **Employees › Edit › Change contract…** adds a new contract from a date (weekly hours, working days, yearly vacation and illness hours): the current one ends the day before. The change can be in the future (it shows as *Upcoming*) or in the past (those days are recalculated, approved ones included). A change can be removed; the first contract can't.
+Each day uses the contract in force that day: hours due and working days (a week where the contract changes owes part of each), the hours a holiday or a vacation day fills, the hours debt. Yearly vacation and illness hours are prorated: each contract counts for the share of the contract year it covers. The employee sees their contracts in Settings.
+The contract fields of the Edit dialog correct the contract in force today for its whole period, for typos rather than changes.
+
 ## Hours debt
-Counts every day from the contract start (days before it never count): whole weeks once they are over, and the submitted days of the current week. Each working day is due its share of the weekly contract; every line counts as worked, holidays and leave included.
+Counts every day from the first contract start (days before it never count): whole weeks once they are over, and the submitted days of the current week. Each working day is due its share of the weekly contract in force that day; every line counts as worked, holidays and leave included.
 Green = ahead (negative), orange = owes less than one week of contract hours, red = owes more than one week.
 The employer can set a **warning** and a **hard** limit (company rules, in hours; empty = off) and exempt an employee in their profile. Past a limit, both sides see a banner and a toast; past the hard limit, a Windows notification too, once a day.
 
 ## Holidays and leave
 - **Holidays**: the employer picks the country, state and region (offline calendars from [date-holidays](https://github.com/commenthol/date-holidays), data CC BY-SA 4.0). Public holidays always count; the other ones (optional, bank, observances) count when ticked. **Given days** are one-time days the employer adds. Both fill each working day with its share of the contract, shown with a "Holiday" or "Given day" tag; the employee can still add hours.
-- **Vacation** and **illness leave**: yearly hours from the contract, reset on the contract's anniversary. **Free hours** come only from the employer's **Give hours…** (Employees dialog: one, several or all employees, any bucket, optional expiry).
+- **Vacation** and **illness leave**: yearly hours from the contract, reset on the anniversary of the first contract start (prorated when the contract changes during the year). **Free hours** come only from the employer's **Give hours…** (Employees dialog: one, several or all employees, any bucket, optional expiry).
 - Right-click a day: **Fill with illness leave** / **Fill with free hours** completes the day to its contract share, within what is left. **Request vacation for this day/week…** needs the company's notice (default 14 days); the employer approves or refuses it in **To review**, and approval fills each working day of the range (holidays skipped) with vacation hours. Pending requests can be cancelled in Settings.
 - The employee is reminded once a day when the vacation left must be requested now to be taken before the reset.
 

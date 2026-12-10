@@ -81,11 +81,10 @@ function migrate(data) {
   data.settings.vacationNoticeDays ??= 14;
   data.settings.debtSoft ??= null;
   data.settings.debtHard ??= null;
-  for (const e of data.employees) {
-    e.startDate ??= e.startWeek;
-    delete e.startWeek;
-    e.vacationHours ??= 0;
-    e.illnessHours ??= 0;
+  for (const e of data.employees) { // one contract in flat fields before 0.2.0: it becomes the first of a list
+    e.contracts = L.contracts(e).map(c => ({ ...c }));
+    e.startDate = e.contracts[0].from;
+    for (const k of ['startWeek', 'contractHours', 'workingDays', 'vacationHours', 'illnessHours']) delete e[k];
   }
   for (const weeks of Object.values(data.weeks)) for (const [ws, doc] of Object.entries(weeks)) L.normalizeWeek(doc, ws);
   return data;
@@ -218,21 +217,54 @@ handle('db:get', () => ({
   address: publicAddress(db.data.settings, os.networkInterfaces(), os.hostname()), fingerprint: serverCert().fingerprint,
   holidays: holidays(),
 }));
+// Contract terms sent by the employer's forms, checked. Returns an error message or the clean terms.
+function contractTerms(t) {
+  const hours = Number(t.hours), workingDays = Number(t.workingDays), vacationHours = Number(t.vacationHours || 0), illnessHours = Number(t.illnessHours || 0);
+  if (!(hours > 0 && hours <= 168)) return 'Weekly hours must be between 0 and 168.';
+  if (!(Number.isInteger(workingDays) && workingDays >= 1 && workingDays <= 7)) return 'Working days must be a whole number from 1 to 7.';
+  if (!(vacationHours >= 0 && vacationHours <= 2000 && illnessHours >= 0 && illnessHours <= 2000)) return 'Vacation and illness hours must be between 0 and 2000 a year.';
+  return { hours, workingDays, vacationHours, illnessHours };
+}
+
+// Name, start date, debt limits, and a correction of the contract in force today (or the first one, before it starts).
+// A change from a given date is a new contract: db:addContract.
 handle('db:saveEmployee', e => {
-  const name = String(e.name ?? '').trim().slice(0, 100), contractHours = Number(e.contractHours), workingDays = Number(e.workingDays);
-  const vacationHours = Number(e.vacationHours || 0), illnessHours = Number(e.illnessHours || 0);
+  const name = String(e.name ?? '').trim().slice(0, 100), terms = contractTerms(e);
   if (!name) return { error: 'Enter a name.' };
-  if (!(contractHours > 0 && contractHours <= 168)) return { error: 'Weekly hours must be between 0 and 168.' };
-  if (!(Number.isInteger(workingDays) && workingDays >= 1 && workingDays <= 7)) return { error: 'Working days must be a whole number from 1 to 7.' };
+  if (typeof terms === 'string') return { error: terms };
   if (!L.isDate(e.startDate)) return { error: 'Pick the contract start date.' };
-  if (!(vacationHours >= 0 && vacationHours <= 2000 && illnessHours >= 0 && illnessHours <= 2000)) return { error: 'Vacation and illness hours must be between 0 and 2000 a year.' };
-  const fields = { name, contractHours, workingDays, startDate: e.startDate, vacationHours, illnessHours, debtLimits: e.debtLimits !== false };
   let emp = db.data.employees.find(x => x.id === e.id);
-  if (emp) Object.assign(emp, fields);
-  else db.data.employees.push(emp = { id: crypto.randomUUID(), token: newToken(), ...fields });
+  if (emp) {
+    if (emp.contracts[1] && e.startDate >= emp.contracts[1].from) return { error: `The start date must be before the next contract (${emp.contracts[1].from}).` };
+    Object.assign(L.currentContract(emp), terms);
+    emp.contracts[0].from = e.startDate;
+    Object.assign(emp, { name, startDate: e.startDate, debtLimits: e.debtLimits !== false });
+  } else {
+    db.data.employees.push(emp = { id: crypto.randomUUID(), token: newToken(), name, startDate: e.startDate, debtLimits: e.debtLimits !== false,
+      contracts: [{ from: e.startDate, ...terms }] });
+  }
   db.save();
   pushToEmployees();
   return emp;
+});
+// New contract from a date: the one before ends the day before. Same date as an existing change: replaces it.
+handle('db:addContract', (id, c) => {
+  const emp = db.data.employees.find(x => x.id === id), terms = contractTerms(c);
+  if (!emp) return { error: 'Unknown employee' };
+  if (typeof terms === 'string') return { error: terms };
+  if (!L.isDate(c.from) || c.from <= emp.contracts[0].from) return { error: `Pick a date after the contract start (${emp.contracts[0].from}).` };
+  emp.contracts = [...emp.contracts.filter(x => x.from !== c.from), { from: c.from, ...terms }].sort((a, b) => a.from.localeCompare(b.from));
+  db.save();
+  pushToEmployees();
+  return {};
+});
+handle('db:deleteContract', (id, from) => {
+  const emp = db.data.employees.find(x => x.id === id);
+  if (!emp || from === emp.contracts[0].from) return { error: "The first contract can't be removed." };
+  emp.contracts = emp.contracts.filter(x => x.from !== from);
+  db.save();
+  pushToEmployees();
+  return {};
 });
 handle('db:regenerate', id => {
   const emp = db.data.employees.find(x => x.id === id);

@@ -123,13 +123,13 @@ test('export: approved days only, holidays and leave typed', () => {
 
 test('week schedule: contract spread over working days from Monday, counted to the end of today', () => {
   const p = { contractHours: 37.5, workingDays: 5 }, ws = '2026-12-07';
-  assert.equal(L.dueSoFar(p, null, ws, '2026-12-06'), 0); // week not started
-  assert.equal(L.dueSoFar(p, null, ws, '2026-12-07'), 450); // Monday: 7:30
-  assert.equal(L.dueSoFar(p, null, ws, '2026-12-09'), 1350); // Wednesday: 22:30
-  assert.equal(L.dueSoFar(p, null, ws, '2026-12-12'), 2250); // Saturday: whole contract
-  assert.equal(L.dueSoFar({ contractHours: 32, workingDays: 4 }, null, ws, '2026-12-10'), 1920); // Thursday, 4-day week: all 32 h
-  assert.equal(L.dueSoFar({ contractHours: 40 }, { contractMinutes: 2100 }, ws, '2026-12-08'), 840); // default 5 days, submitted contract
-  assert.equal(L.weekDue({ ...p, startDate: '2026-12-10' }, null, ws), 900); // contract starts Thursday: 2 days
+  const p0 = { ...p, startDate: '2026-01-01' };
+  assert.equal(L.dueSoFar(p0, ws, '2026-12-06'), 0); // week not started
+  assert.equal(L.dueSoFar(p0, ws, '2026-12-07'), 450); // Monday: 7:30
+  assert.equal(L.dueSoFar(p0, ws, '2026-12-09'), 1350); // Wednesday: 22:30
+  assert.equal(L.dueSoFar(p0, ws, '2026-12-12'), 2250); // Saturday: whole contract
+  assert.equal(L.dueSoFar({ contractHours: 32, workingDays: 4, startDate: '2026-01-01' }, ws, '2026-12-10'), 1920); // Thursday, 4-day week: all 32 h
+  assert.equal(L.weekDue({ ...p, startDate: '2026-12-10' }, ws), 900); // contract starts Thursday: 2 days
 });
 
 test('update check compares versions part by part', () => {
@@ -138,4 +138,33 @@ test('update check compares versions part by part', () => {
   assert.equal(L.isNewer('0.0.1', '0.0.1'), false);
   assert.equal(L.isNewer('0.0.1', '0.1.0'), false);
   assert.equal(L.isNewer('1.0', '0.9.9'), true);
+});
+
+test('contract changes: each day owes the contract in force, leave is prorated over the contract year', () => {
+  const emp = { contracts: [
+    { from: '2026-01-01', hours: 40, workingDays: 5, vacationHours: 80, illnessHours: 16 },
+    { from: '2026-12-10', hours: 32, workingDays: 4, vacationHours: 160, illnessHours: 0 }, // from Thursday
+  ] };
+  assert.equal(L.startOf(emp), '2026-01-01');
+  assert.equal(L.contractAt(emp, '2026-12-09').hours, 40);
+  assert.equal(L.contractAt(emp, '2026-12-10').hours, 32);
+  assert.equal(L.contractAt(emp, '2025-12-31'), null);
+  assert.equal(L.currentContract(emp, '2026-06-01').hours, 40);
+  // Mon-Wed at 8 h, then Thursday at 32/4 = 8 h; Friday is no longer a working day
+  assert.equal(L.weekDue(emp, '2026-12-07'), 4 * 480);
+  assert.equal(L.isWorkingDay(emp, '2026-12-11'), false);
+  assert.equal(L.weekDue(emp, '2026-12-14'), 1920);
+  const hol = { '2026-12-09': { name: 'A', kind: 'holiday' }, '2026-12-11': { name: 'B', kind: 'holiday' } };
+  assert.deepEqual(L.holidayLines(emp, '2026-12-07', null, hol).map(l => [l.date, l.minutes]), [['2026-12-09', 480]]);
+  // debt: week of Dec 7 fully worked under both contracts
+  const weeks = {};
+  for (let w = '2025-12-29'; w <= '2026-12-07'; w = L.addDays(w, 7)) {
+    weeks[w] = { entries: L.weekDays(w).filter(d => L.isWorkingDay(emp, d)).map(d => ({ id: d, date: d, minutes: L.dailyShare(emp, d), note: '' })) };
+  }
+  assert.equal(L.debt(emp, weeks, {}, '2026-12-14'), 0);
+  // contract year Jan 1 to Dec 31, 2026: 343 days at 80 h and 22 days at 160 h of vacation
+  assert.equal(L.balances(emp, {}, [], '2026-12-15').vacation, Math.round((80 * 343 + 160 * 22) * 60 / 365));
+  assert.equal(L.balances(emp, {}, [], '2027-03-01').vacation, 160 * 60); // next contract year: the new contract only
+  assert.equal(L.balances(emp, {}, [], '2026-12-15').illness, Math.round(16 * 60 * 343 / 365));
+  assert.equal(L.debtLevel(33 * 60, emp), 'bad'); // more than one week of the current 32 h contract
 });

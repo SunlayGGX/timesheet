@@ -41,32 +41,50 @@
   const worked = entries => entries.reduce((sum, e) => sum + e.minutes, 0);
   const dayTotal = (entries, d) => worked(entries.filter(e => e.date === d));
 
-  /* ---------- contract ---------- */
+  /* ---------- contracts ---------- */
 
-  const startOf = emp => emp.startDate || emp.startWeek; // startWeek: employees saved by 0.0.x
-  const workDays = emp => emp.workingDays || 5;
-  // The weekly contract is spread over the first `workingDays` days of the week, from Monday.
-  const isWorkingDay = (emp, d) => (fromISO(d).getDay() + 6) % 7 < workDays(emp);
-  // Submitted weeks keep the contract they were submitted under.
-  const contractMinutes = (emp, doc) => doc?.contractMinutes ?? Math.round(emp.contractHours * 60);
-  const dailyShare = (emp, doc) => Math.round(contractMinutes(emp, doc) / workDays(emp));
-
-  // Minutes due in week `ws` up to `through` (included): its working days on or after the contract start.
-  function dueThrough(emp, doc, ws, through) {
-    const start = startOf(emp) || '0000-01-01';
-    const n = weekDays(ws).slice(0, workDays(emp)).filter(d => d >= start && d <= through).length;
-    return Math.round((contractMinutes(emp, doc) * n) / workDays(emp));
+  // An employee's contracts, oldest first. Each one runs from its `from` day to the day before the next one starts.
+  // Employees saved before 0.2.0 had a single contract in flat fields.
+  function contracts(emp) {
+    if (emp.contracts?.length) return emp.contracts;
+    return [{ from: emp.startDate || emp.startWeek || '0000-01-01', hours: emp.contractHours, workingDays: emp.workingDays || 5,
+      vacationHours: emp.vacationHours || 0, illnessHours: emp.illnessHours || 0 }];
   }
-  const weekDue = (emp, doc, ws) => dueThrough(emp, doc, ws, addDays(ws, 6));
+  const startOf = emp => contracts(emp)[0].from;
+  // The contract in force on day `d` (null before the first one starts).
+  function contractAt(emp, d) {
+    let c = null;
+    for (const x of contracts(emp)) if (x.from <= d) c = x;
+    return c;
+  }
+  // The contract in force today, or the first one if it hasn't started yet.
+  const currentContract = (emp, now = today()) => contractAt(emp, now) ?? contracts(emp)[0];
+  // A contract spreads its weekly hours over its first `workingDays` days of the week, from Monday.
+  const isWorkingDay = (emp, d) => { const c = contractAt(emp, d); return !!c && (fromISO(d).getDay() + 6) % 7 < c.workingDays; };
+  const dailyShare = (emp, d) => { const c = contractAt(emp, d); return c ? Math.round((c.hours * 60) / c.workingDays) : 0; };
+
+  // Minutes due in week `ws` up to `through` (included). Each contract counts its own working days, so a week where the
+  // contract changes owes part of each.
+  function dueThrough(emp, ws, through) {
+    const count = new Map(); // contract start -> [contract, working days]
+    for (const d of weekDays(ws)) {
+      if (d > through || !isWorkingDay(emp, d)) continue;
+      const c = contractAt(emp, d), seen = count.get(c.from);
+      count.set(c.from, [c, (seen?.[1] || 0) + 1]);
+    }
+    let due = 0;
+    for (const [c, n] of count.values()) due += Math.round((c.hours * 60 * n) / c.workingDays);
+    return due;
+  }
+  const weekDue = (emp, ws) => dueThrough(emp, ws, addDays(ws, 6));
   // Target by the end of `now` in week `ws`. Past weeks: the whole week. Future weeks: nothing.
-  const dueSoFar = (emp, doc, ws, now = today()) => dueThrough(emp, doc, ws, now);
+  const dueSoFar = (emp, ws, now = today()) => dueThrough(emp, ws, now);
 
   // Holidays and given days on working days are filled with the day's share of the contract. Never stored: computed
   // from the employer's calendar (date -> { name, kind }), so changing the calendar updates every week.
   function holidayLines(emp, ws, doc, holidays = {}) {
-    const start = startOf(emp) || '0000-01-01';
-    return weekDays(ws).filter(d => holidays[d] && isWorkingDay(emp, d) && d >= start).map(d => ({
-      id: `${holidays[d].kind}-${d}`, date: d, minutes: dailyShare(emp, doc), kind: holidays[d].kind, auto: true,
+    return weekDays(ws).filter(d => holidays[d] && isWorkingDay(emp, d)).map(d => ({
+      id: `${holidays[d].kind}-${d}`, date: d, minutes: dailyShare(emp, d), kind: holidays[d].kind, auto: true,
       note: `${holidays[d].kind === 'given' ? 'Given day' : 'Holiday'} — ${holidays[d].name}`,
     }));
   }
@@ -121,11 +139,11 @@
       const doc = weeks[w], through = w < current ? addDays(w, 6) : doc?.submittedThrough;
       if (!through) continue;
       const done = lines(emp, w, doc, holidays).filter(e => e.date >= start && e.date <= through);
-      total += dueThrough(emp, doc, w, through) - worked(done);
+      total += dueThrough(emp, w, through) - worked(done);
     }
     return total;
   }
-  const debtLevel = (min, emp) => (min <= 0 ? 'good' : min <= emp.contractHours * 60 ? 'warn' : 'bad');
+  const debtLevel = (min, emp) => (min <= 0 ? 'good' : min <= currentContract(emp).hours * 60 ? 'warn' : 'bad');
   // Company debt limits in hours (empty = off); an employee can be exempted.
   const limitLevel = (min, emp, company) => (!company || emp.debtLimits === false ? null
     : company.debtHard != null && min >= company.debtHard * 60 ? 'hard'
@@ -144,9 +162,21 @@
     return { from: at(y), to: addDays(at(y + 1), -1) };
   }
 
-  // Minutes left per bucket on `now`, and the next reset. Pools: the contract's yearly vacation and illness hours
-  // (valid for their contract year) and the employer's grants (valid until they expire). Each leave line takes from
-  // the pool valid on its day that expires first.
+  // Yearly hours of a bucket for one contract year: each contract counts for the share of the year it covers.
+  function allowance(emp, bucket, year) {
+    const list = contracts(emp), days = (a, b) => Math.round((fromISO(b) - fromISO(a)) / 864e5) + 1;
+    let total = 0;
+    list.forEach((c, i) => {
+      const from = c.from > year.from ? c.from : year.from, end = list[i + 1] ? addDays(list[i + 1].from, -1) : year.to;
+      const to = end < year.to ? end : year.to;
+      if (from <= to) total += ((c[`${bucket}Hours`] || 0) * 60 * days(from, to)) / days(year.from, year.to);
+    });
+    return Math.round(total);
+  }
+
+  // Minutes left per bucket on `now`, and the next reset. Pools: the contracts' yearly vacation and illness hours
+  // (valid for their contract year, prorated when the contract changes during it) and the employer's grants (valid
+  // until they expire). Each leave line takes from the pool valid on its day that expires first.
   function balances(emp, weeks, grants = [], now = today()) {
     const used = Object.values(weeks).flatMap(w => w?.entries ?? []).filter(e => BUCKETS.includes(e.kind))
       .sort((a, b) => a.date.localeCompare(b.date));
@@ -155,7 +185,7 @@
       const pools = grants.filter(g => g.bucket === b).map(g => ({ from: '0000-01-01', to: g.expires || '9999-12-31', left: g.minutes }));
       if (b !== 'free') {
         for (let p = contractYear(emp, startOf(emp)); p.from <= addDays(now, 366); p = contractYear(emp, addDays(p.to, 1))) {
-          pools.push({ ...p, left: Math.round((emp[`${b}Hours`] || 0) * 60) });
+          pools.push({ ...p, left: allowance(emp, b, p) });
         }
       }
       pools.sort((x, y) => x.to.localeCompare(y.to));
@@ -177,9 +207,10 @@
 
   // Day from which the employee is reminded to book the vacation left: early enough to give the notice and take it
   // all before the reset.
-  function vacationReminderFrom(emp, left, resetOn, noticeDays = 0) {
+  function vacationReminderFrom(emp, left, resetOn, noticeDays = 0, now = today()) {
     if (left <= 0) return null;
-    const days = Math.ceil(left / Math.max(1, dailyShare(emp))), calendar = Math.ceil((days / workDays(emp)) * 7);
+    const c = currentContract(emp, now), share = Math.round((c.hours * 60) / c.workingDays);
+    const days = Math.ceil(left / Math.max(1, share)), calendar = Math.ceil((days / c.workingDays) * 7);
     return addDays(resetOn, -(noticeDays + calendar));
   }
 
@@ -203,7 +234,7 @@
   function exportJSON(emp, ws, doc, holidays) {
     const through = doc.approvedThrough || addDays(ws, 6);
     const rows = lines(emp, ws, doc, holidays).filter(e => e.date <= through && (e.minutes > 0 || e.note.trim()));
-    const total = worked(rows), contract = dueThrough(emp, doc, ws, through);
+    const total = worked(rows), contract = dueThrough(emp, ws, through);
     return {
       schema: 'timesheet/v1',
       employee: { id: emp.id, name: emp.name },
@@ -243,7 +274,7 @@
   return {
     toISO, fromISO, addDays, today, mondayOf, weekDays, isDate, isWeekStart, isoWeek, weekNumber, weekLabel,
     fmt, toHours, parseHours, DAY_MAX, worked, dayTotal,
-    startOf, isWorkingDay, contractMinutes, dailyShare, dueThrough, weekDue, dueSoFar, holidayLines, lines,
+    contracts, startOf, contractAt, currentContract, isWorkingDay, dailyShare, dueThrough, weekDue, dueSoFar, holidayLines, lines,
     weekStatus, normalizeWeek, dayLocked, dayApproved, submitThrough, roundDay,
     debt, debtLevel, limitLevel, BUCKETS, KIND_LABEL, contractYear, balances, vacationReminderFrom,
     cleanEntries, exportJSON, toCSV, slug, isNewer,

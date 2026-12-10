@@ -59,7 +59,8 @@ test('pull, push, day-by-day submission, merge rules, employer review', async t 
   // submit Monday and Tuesday, recall, submit again
   const sub = (await put({ entries: [mon, tue], submittedThrough: '2026-12-08' })).body.week;
   assert.equal(sub.status, 'submitted');
-  assert.equal(sub.contractMinutes, 2400);
+  assert.deepEqual(first.employee.contracts.map(c => [c.from, c.hours]), [['2026-11-02', 40]]); // flat 0.1.1 contract read as a list
+  assert.equal(first.employee.contractHours, 40); // kept for older employee apps
   assert.equal((await put({ entries: [mon, tue], submittedThrough: null })).body.week.status, 'draft'); // recall
   assert.throws(() => review(db, 'e1', '2026-12-07', 'approved')); // nothing waiting after the recall
   await put({ entries: [mon, tue], submittedThrough: '2026-12-08' });
@@ -107,6 +108,19 @@ test('pull, push, day-by-day submission, merge rules, employer review', async t 
   server.broadcast();
   while (!(await stream.next()).done);
   assert.equal((await req('GET', '/api/me')).status, 401);
+});
+
+test('approved vacation follows the contract in force on each day', () => {
+  const later = L.mondayOf(L.addDays(L.today(), 60));
+  const emp = { id: 'e1', name: 'Ana', token: 't', contracts: [
+    { from: '2026-01-01', hours: 40, workingDays: 5, vacationHours: 200, illnessHours: 0 },
+    { from: L.addDays(later, 2), hours: 24, workingDays: 3, vacationHours: 200, illnessHours: 0 }, // from Wednesday: Mon-Wed at 8 h
+  ] };
+  const db = { data: { employees: [emp], weeks: {}, grants: [], requests: [{ id: 'r1', employeeId: 'e1', from: later, to: L.addDays(later, 6), note: '', status: 'pending' }] }, save() {} };
+  const r = reviewRequest(db, 'r1', 'approved', '', {});
+  // Mon, Tue at 8 h (old contract), Wed at 8 h (new contract, Wed is its 3rd working day); Thu, Fri are off under the new one
+  assert.deepEqual(db.data.weeks.e1[later].entries.map(e => [e.date, e.minutes]), [[later, 480], [L.addDays(later, 1), 480], [L.addDays(later, 2), 480]]);
+  assert.equal(r.filled, 3 * 480);
 });
 
 test('certificate pinning: nothing is sent to a server whose certificate is not the one in the code', async t => {

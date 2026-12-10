@@ -27,6 +27,19 @@ const P = {
 const ico = name => `<svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${P[name]}</svg>`;
 
 const fmtH = min => `${L.fmt(min)} h`;
+const terms = c => `${c.hours} h / week over ${c.workingDays} day${c.workingDays > 1 ? 's' : ''}`;
+// Contract periods: "Dec 1, 2026 – Jan 31, 2027 · 40 h / week over 5 days · 80 h vacation, 16 h illness leave a year"
+function contractRows(emp, removable) {
+  const list = L.contracts(emp), now = L.today();
+  return list.map((c, i) => {
+    const end = list[i + 1] ? L.addDays(list[i + 1].from, -1) : null;
+    const tag = c.from > now ? 'Upcoming' : !end || end >= now ? 'Current' : 'Ended';
+    return `<div class="req" data-from="${c.from}"><span class="req-range">${end ? range(c.from, end) : `From ${longDate(c.from)}`}
+      <small>${terms(c)} · ${c.vacationHours} h vacation, ${c.illnessHours} h illness leave a year</small></span>
+      <span class="status s-${tag === 'Current' ? 'approved' : tag === 'Upcoming' ? 'submitted' : 'draft'}">${tag}</span>
+      ${removable && i ? '<button type="button" class="btn link danger" data-act="delContract">Remove</button>' : ''}</div>`;
+  }).join('');
+}
 const signed = min => (min > 0 ? '+' : '') + L.fmt(min);
 const day = (d, opts) => L.fromISO(d).toLocaleDateString('en', opts);
 const longDate = d => day(d, { month: 'short', day: 'numeric', year: 'numeric' });
@@ -156,14 +169,14 @@ function renderSummary() {
       : `<div class="empty">${ico('clock')}<b>Not connected</b><span>Connect to your employer to load your contract and start logging hours.</span><button class="btn primary" data-act="connect">Connect</button></div>`;
     return;
   }
-  const doc = weekDoc(), total = L.worked(weekLines()), contract = L.weekDue(p, doc, ws), left = contract - total;
+  const doc = weekDoc(), total = L.worked(weekLines()), contract = L.weekDue(p, ws), left = contract - total;
   const pct = contract ? Math.min(100, (total / contract) * 100) : 0, today = L.today(), current = L.mondayOf(today);
   // This week only: where she stands against the contract spread over her working days, up to the end of today.
   let pace = '';
   if (ws === current && (doc.submittedThrough || '') < today) {
-    const days = p.workingDays || 5, wd = L.weekDays(ws), due = L.dueSoFar(p, doc, ws), diff = L.worked(weekLines().filter(e => e.date <= today)) - due;
+    const days = L.currentContract(p).workingDays, wd = L.weekDays(ws), due = L.dueSoFar(p, ws), diff = L.worked(weekLines().filter(e => e.date <= today)) - due;
     const span = days > 1 ? `${shortDay(wd[0])}–${shortDay(wd[days - 1])}` : shortDay(wd[0]);
-    pace = ` · <span class="tx-${diff < 0 ? 'warn' : 'good'}" title="Target by the end of today: ${fmtH(due)} (${fmtH(L.dailyShare(p, doc))} per working day, ${span})">${
+    pace = ` · <span class="tx-${diff < 0 ? 'warn' : 'good'}" title="Target by the end of today: ${fmtH(due)} (${fmtH(L.dailyShare(p, today))} per working day, ${span})">${
       diff < 0 ? `${fmtH(-diff)} behind schedule` : diff > 0 ? `${fmtH(diff)} ahead of schedule` : 'on schedule'}</span>`;
   }
   const b = balancesOf(), free = b.free || grantsOf().some(g => g.bucket === 'free');
@@ -395,7 +408,7 @@ function pasteLine(d, target) {
 // Completes the day up to its contract share with illness leave or free hours, within what is left.
 function fillLeave(d, kind) {
   const p = profile(), doc = ensureWeek(), have = L.dayTotal(weekLines(), d), left = balancesOf()[kind];
-  const minutes = Math.min(L.dailyShare(p, doc) - have, left, L.DAY_MAX - have);
+  const minutes = Math.min(L.dailyShare(p, d) - have, left, L.DAY_MAX - have);
   if (!L.isWorkingDay(p, d)) return toast('This is not one of your working days.', 'warn');
   if (left <= 0) return toast(`No ${L.KIND_LABEL[kind].toLowerCase()} left.`, 'warn');
   if (minutes <= 0) return toast('This day already has its hours.', 'warn');
@@ -531,7 +544,7 @@ function bindChrome() {
 
 /* ---------- employee: sync with the employer ---------- */
 
-const gridSig = () => JSON.stringify([ws, weekDoc(), L.weekDays(ws).map(d => hol()[d])]);
+const gridSig = () => JSON.stringify([ws, weekDoc(), L.weekDays(ws).map(d => hol()[d]), profile() && L.contracts(profile())]); // the contract decides holiday lines
 
 function afterRemote(before) {
   renderHeader();
@@ -663,7 +676,7 @@ async function submitWeek() {
   const days = L.weekDays(w).filter(d => d >= from && d <= through), rounded = structuredClone(doc.entries);
   for (const d of days) L.roundDay(rounded, d);
   const all = L.lines(p, w, { ...doc, entries: rounded }, hol());
-  const total = L.worked(all.filter(e => days.includes(e.date))), due = L.dueThrough(p, doc, w, through) - L.dueThrough(p, doc, w, L.addDays(from, -1));
+  const total = L.worked(all.filter(e => days.includes(e.date))), due = L.dueThrough(p, w, through) - L.dueThrough(p, w, L.addDays(from, -1));
   const left = due - total, end = L.addDays(w, 6);
   const ok = await confirmModal(`Submit ${days.length > 1 ? `${shortDay(from)} to ${shortDay(through)}` : day(through, { weekday: 'long' })}?`, `
     <p><b>${fmtH(total)}</b> logged for ${range(from, through)} · ${fmtH(due)} due.</p>
@@ -673,7 +686,7 @@ async function submitWeek() {
   checkpoint(w);
   for (const d of days) L.roundDay(doc.entries, d);
   undoStack.length = redoStack.length = 0; // a submission can't be undone, only recalled
-  Object.assign(doc, { submittedThrough: through, submittedAt: new Date().toISOString(), rejected: false, contractMinutes: doc.contractMinutes ?? Math.round(p.contractHours * 60) });
+  Object.assign(doc, { submittedThrough: through, submittedAt: new Date().toISOString(), rejected: false });
   doc.status = L.weekStatus(doc);
   markDirty(w, true);
   render();
@@ -683,7 +696,7 @@ async function submitWeek() {
 function recallWeek() {
   const doc = ensureWeek(ws);
   if (doc.approvedThrough) doc.submittedThrough = doc.approvedThrough;
-  else { delete doc.submittedThrough; delete doc.submittedAt; delete doc.contractMinutes; }
+  else { delete doc.submittedThrough; delete doc.submittedAt; }
   doc.status = L.weekStatus(doc);
   undoStack.length = redoStack.length = 0;
   markDirty(ws, true);
@@ -883,11 +896,12 @@ function openEmployeeSettings() {
   const { el } = modal(`
     <h2>Settings</h2>
     <h3>Your contract</h3>
-    <dl class="kv"><dt>Name</dt><dd>${esc(p?.name ?? '—')}</dd><dt>Weekly hours</dt><dd>${p ? `${p.contractHours} h over ${p.workingDays || 5} days` : '—'}</dd>
-      <dt>Contract start</dt><dd>${p ? longDate(L.startOf(p)) : '—'}</dd>
-      <dt>Vacation / illness leave</dt><dd>${p ? `${p.vacationHours} h / ${p.illnessHours} h a year` : '—'}</dd>
+    <dl class="kv"><dt>Name</dt><dd>${esc(p?.name ?? '—')}</dd><dt>Weekly hours</dt><dd>${p ? terms(L.currentContract(p)) : '—'}</dd>
+      <dt>Employed since</dt><dd>${p ? longDate(L.startOf(p)) : '—'}</dd>
+      <dt>Vacation / illness leave</dt><dd>${p ? `${L.currentContract(p).vacationHours} h / ${L.currentContract(p).illnessHours} h a year` : '—'}</dd>
       ${b ? `<dt>Left until ${longDate(b.resetOn)}</dt><dd>${fmtH(b.vacation)} vacation · ${fmtH(b.illness)} illness leave${b.free ? ` · ${fmtH(b.free)} free hours` : ''}</dd>` : ''}</dl>
     <p class="hint">Set by your employer. Right-click a day to fill it with illness leave or free hours, or to request vacation.</p>
+    ${p && L.contracts(p).length > 1 ? `<h3>Contracts</h3><div class="reqs">${contractRows(p, false)}</div>` : ''}
     <h3>Vacation requests</h3>
     <div class="reqs">${p ? requestRows(local.cache.requests ?? [], true) : ''}</div>
     <h3>Connection</h3>
@@ -924,9 +938,9 @@ const connCode = e => `https://${db.address}:${db.settings.port}#${e.token}.${db
 const empBalances = e => L.balances(e, db.weeks[e.id] ?? {}, db.grants.filter(g => g.employeeId === e.id));
 // Vacation hours a request would use: the contract share of each working day in range, holidays excluded.
 function requestHours(e, r) {
-  let n = 0;
-  for (let d = r.from; d <= r.to; d = L.addDays(d, 1)) if (L.isWorkingDay(e, d) && !db.holidays[d] && d >= L.startOf(e)) n++;
-  return n * L.dailyShare(e);
+  let n = 0; // minutes
+  for (let d = r.from; d <= r.to; d = L.addDays(d, 1)) if (L.isWorkingDay(e, d) && !db.holidays[d]) n += L.dailyShare(e, d);
+  return n;
 }
 
 function openQueue(anchor) {
@@ -993,7 +1007,7 @@ function openEmployees() {
       return `<div class="person" data-id="${esc(e.id)}">
         <span class="avatar">${esc(initials(e.name))}</span>
         <span class="pinfo"><b>${esc(e.name)}${lim ? ` <span class="kind k-${lim === 'hard' ? 'bad' : 'warn'}">${lim === 'hard' ? 'Hard debt limit' : 'Debt warning'}</span>` : ''}</b>
-          <small>${e.contractHours} h / week over ${e.workingDays || 5} days · since ${longDate(L.startOf(e))}</small>
+          <small>${terms(L.currentContract(e))} · since ${longDate(L.startOf(e))}${(next => (next ? ` · ${terms(next)} from ${longDate(next.from)}` : ''))(L.contracts(e).find(c => c.from > L.today()))}</small>
           <small>Left: ${fmtH(b.vacation)} vacation · ${fmtH(b.illness)} illness${b.free ? ` · ${fmtH(b.free)} free` : ''}</small></span>
         <button class="btn sm" data-act="copy">${ico('copy')} Copy code</button>
         <button class="btn sm" data-act="edit">Edit</button>
@@ -1012,23 +1026,27 @@ function openEmployees() {
 }
 
 function editEmployee(emp) {
+  const cur = emp ? L.currentContract(emp) : null;
   const grants = emp ? db.grants.filter(g => g.employeeId === emp.id) : [], reqs = emp ? db.requests.filter(r => r.employeeId === emp.id) : [];
   const { el } = modal(`
     <h2>${emp ? 'Edit employee' : 'Add employee'}</h2>
     <form>
       <label class="field"><span>Full name</span><input id="fName" value="${esc(emp?.name)}" maxlength="100" required autofocus></label>
       <div class="row2">
-        <label class="field"><span>Contract hours per week</span><input id="fHours" type="number" min="0.25" max="168" step="0.25" value="${emp?.contractHours ?? 40}" required></label>
-        <label class="field"><span>Working days per week</span><input id="fDays" type="number" min="1" max="7" step="1" value="${emp?.workingDays ?? 5}" required></label>
+        <label class="field"><span>Contract hours per week</span><input id="fHours" type="number" min="0.25" max="168" step="0.25" value="${cur?.hours ?? 40}" required></label>
+        <label class="field"><span>Working days per week</span><input id="fDays" type="number" min="1" max="7" step="1" value="${cur?.workingDays ?? 5}" required></label>
       </div>
-      <label class="field"><span>Contract start</span><input id="fStart" type="date" value="${emp ? L.startOf(emp) : L.today()}" required></label>
+      <label class="field"><span>Employed since (first contract start)</span><input id="fStart" type="date" value="${emp ? L.startOf(emp) : L.today()}" required></label>
       <div class="row2">
-        <label class="field"><span>Vacation hours per year</span><input id="fVac" type="number" min="0" max="2000" step="0.25" value="${emp?.vacationHours ?? 0}"></label>
-        <label class="field"><span>Illness leave hours per year</span><input id="fIll" type="number" min="0" max="2000" step="0.25" value="${emp?.illnessHours ?? 0}"></label>
+        <label class="field"><span>Vacation hours per year</span><input id="fVac" type="number" min="0" max="2000" step="0.25" value="${cur?.vacationHours ?? 0}"></label>
+        <label class="field"><span>Illness leave hours per year</span><input id="fIll" type="number" min="0" max="2000" step="0.25" value="${cur?.illnessHours ?? 0}"></label>
       </div>
       <label class="check"><input type="checkbox" id="fLimits"${emp?.debtLimits === false ? '' : ' checked'}> Apply the company's hours debt limits</label>
-      <p class="hint">The weekly hours are spread evenly over the working days, from Monday (5 days = Monday to Friday). Days before the contract start never count. Vacation and illness hours reset every year on the contract's anniversary. Changing the contract doesn't alter weeks already submitted.</p>
-      ${emp ? `<h3>Hours given</h3><div class="grants">${grants.map(g => `<div class="req" data-g="${esc(g.id)}"><span class="req-range">${fmtH(g.minutes)} ${L.KIND_LABEL[g.bucket].toLowerCase()}<small>given ${longDate(g.date)}${g.expires ? ` · expires ${longDate(g.expires)}` : ''}${g.note ? ` · ${esc(g.note)}` : ''}</small></span><button type="button" class="btn link danger" data-act="delGrant">Remove</button></div>`).join('') || '<div class="empty-sm">None.</div>'}</div>
+      <p class="hint">The weekly hours are spread evenly over the working days, from Monday (5 days = Monday to Friday). Days before the first contract start never count. Vacation and illness hours reset every year on that anniversary.
+        ${emp ? `The fields above correct the ${L.contracts(emp).length > 1 ? 'contract in force today' : 'contract'} for its whole period; for a change from a given date, use <b>Change contract…</b> below.` : ''}</p>
+      ${emp ? `<h3>Contracts</h3><div class="contracts">${contractRows(emp, true)}</div>
+        <button type="button" class="btn sm" data-act="change">Change contract…</button>
+        <h3>Hours given</h3><div class="grants">${grants.map(g => `<div class="req" data-g="${esc(g.id)}"><span class="req-range">${fmtH(g.minutes)} ${L.KIND_LABEL[g.bucket].toLowerCase()}<small>given ${longDate(g.date)}${g.expires ? ` · expires ${longDate(g.expires)}` : ''}${g.note ? ` · ${esc(g.note)}` : ''}</small></span><button type="button" class="btn link danger" data-act="delGrant">Remove</button></div>`).join('') || '<div class="empty-sm">None.</div>'}</div>
         <h3>Vacation requests</h3><div class="reqs">${requestRows(reqs, false)}</div>` : ''}
       ${emp ? '<div class="danger-zone"><button type="button" class="btn link" data-act="regen">New connection code…</button><button type="button" class="btn link danger" data-act="del">Delete employee…</button></div>' : ''}
       <div class="err"></div>
@@ -1037,7 +1055,7 @@ function editEmployee(emp) {
   const v = id => el.querySelector(id).value;
   el.querySelector('form').onsubmit = async e => {
     e.preventDefault();
-    const r = await call('db:saveEmployee', { id: emp?.id, name: v('#fName'), contractHours: Number(v('#fHours')), workingDays: Number(v('#fDays')), startDate: v('#fStart'),
+    const r = await call('db:saveEmployee', { id: emp?.id, name: v('#fName'), hours: Number(v('#fHours')), workingDays: Number(v('#fDays')), startDate: v('#fStart'),
       vacationHours: Number(v('#fVac')), illnessHours: Number(v('#fIll')), debtLimits: el.querySelector('#fLimits').checked });
     if (r.error) return (el.querySelector('.err').textContent = r.error);
     await reloadDb();
@@ -1049,6 +1067,15 @@ function editEmployee(emp) {
   el.onclick = async e => {
     const act = e.target.closest('[data-act]')?.dataset.act;
     if (act === 'back') openEmployees();
+    if (act === 'change') changeContract(emp);
+    if (act === 'delContract') {
+      const from = e.target.closest('[data-from]').dataset.from;
+      if (!await confirmModal('Remove this contract change?', `<p>The contract before it continues after ${longDate(from)}. Hours due and leave are recalculated.</p>`, 'Remove', 'danger')) return editEmployee(emp);
+      const r = await call('db:deleteContract', emp.id, from);
+      if (r.error) toast(r.error, 'bad');
+      await reloadDb();
+      return editEmployee(db.employees.find(x => x.id === emp.id));
+    }
     if (act === 'delGrant') {
       await call('db:deleteGrant', e.target.closest('[data-g]').dataset.g);
       e.target.closest('[data-g]').remove();
@@ -1067,6 +1094,36 @@ function editEmployee(emp) {
       toast(`${emp.name} deleted`);
       openEmployees();
     }
+  };
+}
+
+// New contract from a date: the current one ends the day before.
+function changeContract(emp) {
+  const cur = L.currentContract(emp), suggested = L.addDays(L.mondayOf(L.today()), 7);
+  const { el } = modal(`
+    <h2>Change ${esc(emp.name)}'s contract</h2>
+    <p class="muted">The current contract ends the day before the new one starts. Every contract is kept: hours due, holidays and leave use the one in force on each day.</p>
+    <form>
+      <label class="field"><span>New contract starts on</span><input id="cFrom" type="date" min="${L.addDays(L.startOf(emp), 1)}" value="${suggested}" required></label>
+      <div class="row2">
+        <label class="field"><span>Contract hours per week</span><input id="cHours" type="number" min="0.25" max="168" step="0.25" value="${cur.hours}" required></label>
+        <label class="field"><span>Working days per week</span><input id="cDays" type="number" min="1" max="7" step="1" value="${cur.workingDays}" required></label>
+        <label class="field"><span>Vacation hours per year</span><input id="cVac" type="number" min="0" max="2000" step="0.25" value="${cur.vacationHours}"></label>
+        <label class="field"><span>Illness leave hours per year</span><input id="cIll" type="number" min="0" max="2000" step="0.25" value="${cur.illnessHours}"></label>
+      </div>
+      <p class="hint">Yearly vacation and illness hours are prorated for the part of the contract year each contract covers. A date in the past recalculates those days too, approved ones included.</p>
+      <div class="err"></div>
+      <div class="modal-actions"><button type="button" class="btn" data-act="back">Cancel</button><button class="btn primary">Save change</button></div>
+    </form>`);
+  const v = id => el.querySelector(id).value;
+  el.onclick = e => { if (e.target.closest('[data-act=back]')) editEmployee(emp); };
+  el.querySelector('form').onsubmit = async e => {
+    e.preventDefault();
+    const r = await call('db:addContract', emp.id, { from: v('#cFrom'), hours: Number(v('#cHours')), workingDays: Number(v('#cDays')), vacationHours: Number(v('#cVac')), illnessHours: Number(v('#cIll')) });
+    if (r.error) return (el.querySelector('.err').textContent = r.error);
+    await reloadDb();
+    toast(`New contract from ${longDate(v('#cFrom'))} saved`, 'good');
+    editEmployee(db.employees.find(x => x.id === emp.id));
   };
 }
 
