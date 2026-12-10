@@ -107,7 +107,7 @@ const adapters = ifaces => Object.entries(ifaces)
 // The host part of the connection code. Default: the computer name, which keeps working when the IP changes
 // (VPN on or off, other Wi-Fi). Or the current address of a chosen adapter, or a custom address.
 function publicAddress({ adapter, host }, ifaces, hostname) {
-  const mode = adapter ?? (host ? 'custom' : ''); // settings from before 0.0.1 only had "host"
+  const mode = adapter ?? (host ? 'custom' : ''); // settings from 0.0.1 only had "host"
   if (mode === 'custom' && host) return host;
   const ips = adapters(ifaces).find(a => a.name === mode)?.addresses ?? [];
   const ip = ips.find(a => !a.includes(':')) ?? ips[0];

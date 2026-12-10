@@ -1,6 +1,6 @@
 # Timesheet
 
-**[Download for Windows (v0.0.1)](https://sunlayggx.github.io/timesheet/)**
+**[Download for Windows (v0.0.2)](https://sunlayggx.github.io/timesheet/)**
 
 Desktop app for weekly timesheets. You pick a role on each PC the first time the app opens.
 
@@ -14,8 +14,8 @@ Uninstall from **Settings › Apps** or **Programs and Features**. Uninstalling 
 
 Silent install (IT deployment):
 ```
-msiexec /i Timesheet-0.0.1-x64.msi /qn ROLE=employer
-msiexec /i Timesheet-0.0.1-x64.msi /qn ROLE=employee INSTALLFOLDER="D:\Apps\Timesheet\" DESKTOP_SHORTCUT=""
+msiexec /i Timesheet-0.0.2-x64.msi /qn ROLE=employer
+msiexec /i Timesheet-0.0.2-x64.msi /qn ROLE=employee INSTALLFOLDER="D:\Apps\Timesheet\" DESKTOP_SHORTCUT=""
 ```
 `FIREWALL_RULE=""` skips the firewall rule.
 
