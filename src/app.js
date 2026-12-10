@@ -41,7 +41,7 @@ const NOTE = (v = '') => `<textarea class="cell note" data-col="n" rows="1" maxl
 const GHOST = `<td><input class="cell hours" data-col="h" placeholder="0:00" aria-label="Hours"></td><td>${NOTE()}</td><td></td>`;
 
 let local, db = null, empId = null, ws = L.mondayOf(L.today()), online = null, pushTimer, pushing = false, lastDay = L.today(), pushError = '';
-let clip = null; // copied line: { minutes, note }
+let clip = null, shownWeek = null; // copied line: { minutes, note }; week the grid last showed
 const undoStack = [], redoStack = [];
 
 const isEmployer = () => local.role === 'employer';
@@ -254,6 +254,7 @@ function renderGrid() {
     html += `<tbody class="${cls}" data-date="${d}">` + lines.map(([attr, l], i) => `<tr${attr}>${i ? '' : dayCell}${l}</tr>`).join('') + '</tbody>';
   }
   grid.innerHTML = html;
+  if (shownWeek !== ws) { $('#gridwrap').scrollTop = 0; shownWeek = ws; } // a new week starts at its top
   if (focus) {
     const row = focus.id ? `tr[data-id="${CSS.escape(focus.id)}"]` : `tbody[data-date="${focus.date}"] tr.ghost`;
     const el = grid.querySelector(`${row} [data-col="${focus.col}"]`);
@@ -536,7 +537,8 @@ function afterRemote(before) {
   renderHeader();
   renderGoal();
   renderSummary();
-  if (gridSig() !== before) { renderBanner(); renderGrid(); }
+  renderBanner(); // debt limits and exemptions can change without the week changing
+  if (gridSig() !== before) renderGrid();
 }
 
 // The employer pushed fresh data (also the first message after connecting = the pull).
@@ -784,7 +786,7 @@ function requestVacation(from, to) {
     const r = await call('remote', 'POST', '/api/requests', body);
     if (r.offline) return err(`You need to be connected to your employer to send a request. ${r.error}`);
     if (r.status !== 201) return err(r.body?.error || `Server error ${r.status}`);
-    local.cache.requests = [...(local.cache.requests ?? []), r.body];
+    local.cache.requests = [...(local.cache.requests ?? []).filter(x => x.id !== r.body.id), r.body]; // the live push may have added it already
     saveLocal();
     close();
     toast('Vacation request sent', 'good');
