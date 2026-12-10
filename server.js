@@ -1,5 +1,7 @@
-// Employer-side HTTP API. Employee apps sync their weeks here, authenticated by their connection code.
-const http = require('node:http');
+// Employer-side HTTPS API. Employee apps sync their weeks here, authenticated by their connection code.
+// The code also carries the fingerprint of the employer's own certificate: employees talk only to that server.
+const https = require('node:https');
+const tls = require('node:tls');
 const crypto = require('node:crypto');
 const L = require('./src/logic');
 
@@ -31,7 +33,7 @@ const snapshot = (db, emp) => {
   return { employee: { id, name, contractHours, workingDays, startWeek }, weeks: db.data.weeks[emp.id] ?? {} };
 };
 
-function createServer(db, onChange = () => {}) {
+function createServer(db, { key, cert }, onChange = () => {}) {
   const streams = new Set(); // open /api/events connections: { token, res }
 
   // Push every connected employee their current data. Streams whose code was revoked are closed.
@@ -45,7 +47,7 @@ function createServer(db, onChange = () => {}) {
   const heartbeat = setInterval(() => { for (const s of streams) s.res.write(': ping\n\n'); }, 25000);
   heartbeat.unref();
 
-  const server = http.createServer(async (req, res) => {
+  const server = https.createServer({ key, cert }, async (req, res) => {
     const send = (status, body) => { res.writeHead(status, { 'content-type': 'application/json' }); res.end(JSON.stringify(body)); };
     try {
       const emp = findEmployee(db.data, req.headers.authorization);
@@ -114,10 +116,70 @@ function publicAddress({ adapter, host }, ifaces, hostname) {
   return !ip ? hostname : ip.includes(':') ? `[${ip}]` : ip;
 }
 
+// ---- The employer's certificate ----
+// Minimal DER encoding, enough for one self-signed certificate (no dependency needed).
+const der = (tag, ...parts) => {
+  const body = Buffer.concat(parts), n = body.length;
+  return Buffer.concat([Buffer.from([tag, ...(n < 128 ? [n] : n < 256 ? [0x81, n] : [0x82, n >> 8, n & 255])]), body]);
+};
+const seq = (...parts) => der(0x30, ...parts);
+const ECDSA_SHA256 = seq(der(0x06, Buffer.from('2a8648ce3d040302', 'hex')));
+const NAME = seq(der(0x31, seq(der(0x06, Buffer.from('550403', 'hex')), der(0x0c, Buffer.from('Timesheet employer')))));
+const utcTime = iso => der(0x17, Buffer.from(`${iso.slice(2).replace(/\D/g, '')}Z`)); // YYMMDDHHMMSSZ
+
+// Self-signed ECDSA P-256 certificate. Trust comes from its fingerprint in the connection code, not from a CA, so it is
+// valid over UTCTime's whole range: a wrong clock on either PC never breaks the connection.
+function makeCertificate() {
+  const { privateKey, publicKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'P-256' });
+  const tbs = seq(
+    der(0xa0, der(0x02, Buffer.from([2]))), // X.509 v3
+    der(0x02, Buffer.concat([Buffer.from([1]), crypto.randomBytes(15)])), // positive serial number
+    ECDSA_SHA256, NAME, seq(utcTime('2000-01-01T00:00:00'), utcTime('2049-12-31T23:59:59')), NAME,
+    publicKey.export({ type: 'spki', format: 'der' }));
+  const cert = seq(tbs, ECDSA_SHA256, der(0x03, Buffer.from([0]), crypto.sign('sha256', tbs, privateKey)));
+  return {
+    key: privateKey.export({ type: 'pkcs8', format: 'pem' }),
+    cert: `-----BEGIN CERTIFICATE-----\n${cert.toString('base64').match(/.{1,64}/g).join('\n')}\n-----END CERTIFICATE-----\n`,
+  };
+}
+
+// SHA-256 of a certificate (DER bytes), as it appears in the connection code after the token.
+const fingerprint = raw => crypto.createHash('sha256').update(raw).digest('base64url');
+const certFingerprint = pem => fingerprint(new crypto.X509Certificate(pem).raw);
+
+// ---- Employee side ----
+// HTTPS request to the employer. The socket is handed to HTTP only after the employer's certificate matched the
+// fingerprint from the connection code, so the token and the data never reach another server.
+function employerRequest({ url, token, fingerprint: pin }, method, route, { body, signal } = {}) {
+  return new Promise((resolve, reject) => {
+    const req = https.request(new URL(route, url), {
+      method, signal, // no agent: our createConnection below makes every socket
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      createConnection({ host, port }, done) {
+        const socket = tls.connect({ host, port, rejectUnauthorized: false }); // checked by fingerprint just below
+        const onError = e => done(e);
+        socket.once('error', onError);
+        socket.once('secureConnect', () => {
+          socket.off('error', onError);
+          const raw = socket.getPeerCertificate().raw;
+          if (raw && pin && fingerprint(raw) === pin) return done(null, socket);
+          socket.destroy();
+          done(Object.assign(new Error("The employer's certificate doesn't match the connection code"), { code: 'CERT_MISMATCH' }));
+        });
+      },
+    }, resolve);
+    req.on('error', reject); // `on`, not `once`: a late connection error can follow an abort
+    req.end(body === undefined ? undefined : JSON.stringify(body));
+  });
+}
+
 // Why the employer's app can't be reached, in words the employee can act on.
 function unreachable(err, url) {
   const host = new URL(url).hostname;
-  const codes = [err.cause?.code, ...(err.cause?.errors ?? []).map(e => e.code)];
+  const codes = [err.code, err.cause?.code, ...(err.errors ?? err.cause?.errors ?? []).map(e => e.code)];
+  if (codes.includes('CERT_MISMATCH'))
+    return `${host} answered, but it isn't the Timesheet your connection code was made for. If your employer reinstalled Timesheet `
+      + 'or changed computer, ask for a new code.';
   if (codes.includes('ENOTFOUND') || codes.includes('EAI_AGAIN'))
     return `No computer called ${host} was found. Check that you're on the same network or VPN as your employer.`;
   if (codes.includes('ECONNREFUSED'))
@@ -126,4 +188,4 @@ function unreachable(err, url) {
     + '(reinstalling Timesheet there with the firewall option ticked fixes it).';
 }
 
-module.exports = { createServer, review, adapters, publicAddress, unreachable };
+module.exports = { createServer, review, adapters, publicAddress, makeCertificate, fingerprint, certFingerprint, employerRequest, unreachable };

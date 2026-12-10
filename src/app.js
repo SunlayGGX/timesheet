@@ -496,7 +496,7 @@ function stopTimer() {
 function openConnect(first) {
   const { el, close } = modal(`
     <h2>Connect to your employer</h2>
-    <p class="muted">Paste the connection code your employer sent you. It looks like <code>http://OFFICE-PC:4780#…</code></p>
+    <p class="muted">Paste the connection code your employer sent you. It looks like <code>https://OFFICE-PC:4780#…</code></p>
     <form>
       <label class="field"><span>Connection code</span><input id="code" spellcheck="false" autocomplete="off" autofocus></label>
       <div class="err"></div>
@@ -520,14 +520,14 @@ function openConnect(first) {
 }
 
 async function connect(code) {
-  let creds;
-  try {
-    const u = new URL(code.trim());
-    if (!/^https?:$/.test(u.protocol) || u.hash.length < 9) throw new Error('bad code');
-    creds = { url: u.origin, token: decodeURIComponent(u.hash.slice(1)) };
-  } catch {
-    return "That doesn't look like a connection code. Copy the whole line your employer sent.";
-  }
+  const bad = "That doesn't look like a connection code. Copy the whole line your employer sent.";
+  let u;
+  try { u = new URL(code.trim()); } catch { return bad; }
+  if (u.protocol === 'http:') return 'This code is from an older Timesheet. Ask your employer to update Timesheet to 0.0.4 or later and send you your code again.';
+  // https://HOST:PORT#<token>.<fingerprint of the employer's certificate>
+  const [token = '', fingerprint = ''] = decodeURIComponent(u.hash.slice(1)).split('.');
+  if (u.protocol !== 'https:' || token.length < 8 || fingerprint.length !== 43) return bad;
+  const creds = { url: u.origin, token, fingerprint };
   const r = await call('remote', 'GET', '/api/me', null, creds);
   if (r.offline) return r.error;
   if (r.status !== 200) return r.body?.error || `Server error ${r.status}`;
@@ -595,7 +595,7 @@ function openEmployeeSettings() {
 const pendingReviews = () => db.employees
   .flatMap(e => Object.entries(db.weeks[e.id] ?? {}).filter(([, d]) => d.status === 'submitted').map(([w]) => ({ e, w })))
   .sort((a, b) => a.w.localeCompare(b.w));
-const connCode = e => `http://${db.address}:${db.settings.port}#${e.token}`;
+const connCode = e => `https://${db.address}:${db.settings.port}#${e.token}.${db.fingerprint}`;
 
 function openQueue(anchor) {
   const items = pendingReviews();
@@ -701,7 +701,7 @@ function openEmployerSettings() {
   const { el, close } = modal(`
     <h2>Settings</h2>
     <h3>Server</h3>
-    <div class="status-line ${db.serverError ? 'bad' : 'good'}"><span class="dot"></span><span>${db.serverError ? esc(db.serverError) : `Running — employees connect to <code>http://${esc(db.address)}:${s.port}</code>`}</span></div>
+    <div class="status-line ${db.serverError ? 'bad' : 'good'}"><span class="dot"></span><span>${db.serverError ? esc(db.serverError) : `Running — employees connect to <code>https://${esc(db.address)}:${s.port}</code>`}</span></div>
     <div class="row2">
       <label class="field"><span>Employees reach this PC by</span><select id="sAdapter">
         ${opt('', `Computer name — ${db.hostname} (recommended)`)}

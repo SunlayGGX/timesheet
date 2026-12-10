@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const crypto = require('node:crypto');
 const L = require('./src/logic');
-const { createServer, review, adapters, publicAddress, unreachable } = require('./server');
+const { createServer, review, adapters, publicAddress, makeCertificate, certFingerprint, employerRequest, unreachable } = require('./server');
 // A computer name often resolves to an IPv6 link-local address first, which Node can't use (it drops the zone): try IPv4 first.
 require('node:dns').setDefaultResultOrder('ipv4first');
 
@@ -37,12 +37,23 @@ const colors = () => (nativeTheme.shouldUseDarkColors
   : { bg: '#f3f4f7', bar: '#ffffff', symbols: '#5b6472' });
 const newToken = () => crypto.randomBytes(24).toString('base64url');
 
+// The employer's HTTPS identity, made once. Connection codes carry its fingerprint, so replacing it means new codes.
+let identity;
+function serverCert() {
+  if (!identity) {
+    const s = store('certificate.json', null);
+    if (!s.data) { s.data = makeCertificate(); s.save(); }
+    identity = { ...s.data, fingerprint: certFingerprint(s.data.cert) };
+  }
+  return identity;
+}
+
 function startServer() {
   if (!fs.existsSync(db.file)) db.save();
   server?.close();
   server?.closeAllConnections();
   serverError = null;
-  server = createServer(db, notify);
+  server = createServer(db, serverCert(), notify);
   server.on('error', e => {
     serverError = e.code === 'EADDRINUSE' ? `Port ${db.data.settings.port} is already used by another program.` : e.message;
     notify();
@@ -66,21 +77,22 @@ function connectEvents() {
   events?.abort();
   const creds = local.data.server;
   if (!creds) return;
+  if (!creds.fingerprint) return send('remote-status', 'denied'); // code from 0.0.3 or older (plain HTTP): needs a new one
   const ctl = (events = new AbortController());
   let watchdog;
   const alive = () => { clearTimeout(watchdog); watchdog = setTimeout(() => ctl.abort(), 60000); }; // server pings every 25 s
   (async () => {
     try {
       alive();
-      const res = await fetch(new URL('/api/events', creds.url), { headers: { authorization: `Bearer ${creds.token}` }, signal: ctl.signal });
-      if (res.status === 401) { clearTimeout(watchdog); return send('remote-status', 'denied'); }
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const res = await employerRequest(creds, 'GET', '/api/events', { signal: ctl.signal });
+      if (res.statusCode === 401) { clearTimeout(watchdog); res.destroy(); return send('remote-status', 'denied'); }
+      if (res.statusCode !== 200) throw new Error(`HTTP ${res.statusCode}`);
       send('remote-status', 'online');
-      const decoder = new TextDecoder();
+      res.setEncoding('utf8');
       let buffer = '';
-      for await (const chunk of res.body) {
+      for await (const chunk of res) {
         alive();
-        buffer += decoder.decode(chunk, { stream: true });
+        buffer += chunk;
         for (let i; (i = buffer.indexOf('\n\n')) >= 0; buffer = buffer.slice(i + 2)) {
           const data = buffer.slice(0, i).split('\n').filter(l => l.startsWith('data: ')).map(l => l.slice(6)).join('\n');
           if (data) send('remote-snapshot', JSON.parse(data));
@@ -143,14 +155,15 @@ handle('update:open', () => updateUrl?.startsWith('https://github.com/') && shel
 // Employee: talk to the employer's server
 handle('remote', async (method, route, body, creds = local.data.server) => {
   if (!creds) return { offline: true, error: 'Not connected' };
+  if (!creds.fingerprint) return { status: 401, body: null }; // code from 0.0.3 or older (plain HTTP): needs a new one
   try {
-    const res = await fetch(new URL(route, creds.url), {
-      method,
-      body: body ? JSON.stringify(body) : undefined,
-      headers: { authorization: `Bearer ${creds.token}`, 'content-type': 'application/json' },
-      signal: AbortSignal.timeout(8000),
-    });
-    return { status: res.status, body: await res.json().catch(() => null) };
+    const res = await employerRequest(creds, method, route, { body: body ?? undefined, signal: AbortSignal.timeout(8000) });
+    res.setEncoding('utf8');
+    let text = '';
+    for await (const chunk of res) text += chunk;
+    let json = null;
+    try { json = JSON.parse(text); } catch {}
+    return { status: res.statusCode, body: json };
   } catch (e) {
     return { offline: true, error: unreachable(e, creds.url) };
   }
@@ -159,7 +172,7 @@ handle('remote', async (method, route, body, creds = local.data.server) => {
 // Employer: the database lives here
 handle('db:get', () => ({
   ...db.data, serverError, dbFile: db.file, hostname: os.hostname(), adapters: adapters(os.networkInterfaces()),
-  address: publicAddress(db.data.settings, os.networkInterfaces(), os.hostname()),
+  address: publicAddress(db.data.settings, os.networkInterfaces(), os.hostname()), fingerprint: serverCert().fingerprint,
 }));
 handle('db:saveEmployee', e => {
   const name = String(e.name ?? '').trim().slice(0, 100), contractHours = Number(e.contractHours), workingDays = Number(e.workingDays);

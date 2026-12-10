@@ -1,6 +1,6 @@
 # Timesheet
 
-**[Download for Windows (v0.0.3)](https://sunlayggx.github.io/timesheet/)**
+**[Download for Windows (v0.0.4)](https://sunlayggx.github.io/timesheet/)**
 
 Desktop app for weekly timesheets. You pick a role on each PC the first time the app opens.
 
@@ -14,8 +14,8 @@ Uninstall from **Settings › Apps** or **Programs and Features**. Uninstalling 
 
 Silent install (IT deployment):
 ```
-msiexec /i Timesheet-0.0.3-x64.msi /qn ROLE=employer
-msiexec /i Timesheet-0.0.3-x64.msi /qn ROLE=employee INSTALLFOLDER="D:\Apps\Timesheet\" DESKTOP_SHORTCUT=""
+msiexec /i Timesheet-0.0.4-x64.msi /qn ROLE=employer
+msiexec /i Timesheet-0.0.4-x64.msi /qn ROLE=employee INSTALLFOLDER="D:\Apps\Timesheet\" DESKTOP_SHORTCUT=""
 ```
 `FIREWALL_RULE=""` skips the firewall rule.
 
@@ -44,7 +44,8 @@ Settings → Appearance: System (follows Windows), Light or Dark.
 ## Network
 The employer's app listens on port 4780 on every network adapter (Settings to change the port). The installer adds the Windows Firewall rule for it.
 The connection code uses the **computer name** by default, so it keeps working when the employer's PC changes network (VPN on or off, another Wi-Fi). In Settings › Server you can instead pick a network adapter (its current IPv4 or IPv6 address goes in the code) or type a custom address. Changing it means sending new codes.
-Employees on the same network connect directly. Remote employees need a VPN such as Tailscale. Do not open the port to the internet: the traffic is plain HTTP.
+Traffic is encrypted (HTTPS). The employer's app makes its own certificate on first start (`certificate.json` in its data folder) and each connection code carries that certificate's fingerprint: `https://OFFICE-PC:4780#<token>.<fingerprint>`. The employee's app checks the fingerprint before sending anything, so the code only works with that employer's Timesheet. Deleting `certificate.json` makes a new certificate, and every employee then needs a new code. Codes from 0.0.3 and older (`http://…`) stop working: copy each employee's code again from 0.0.4.
+Employees on the same network connect directly. Remote employees should use a VPN such as Tailscale rather than an open port on the internet.
 If an employee sees "… doesn't answer", Windows Firewall on the employer's PC is blocking Timesheet, typically a Block rule Windows saved when its "allow access" prompt was cancelled. Installing 0.0.3 or later as Employer, with the firewall option ticked, deletes Timesheet's old inbound rules and adds a fresh one.
 
 ## Plugging into other software
