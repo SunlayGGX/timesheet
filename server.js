@@ -28,19 +28,31 @@ function readBody(req) {
   });
 }
 
-const snapshot = (db, emp) => {
-  const { id, name, contractHours, workingDays = 5, startWeek } = emp;
-  return { employee: { id, name, contractHours, workingDays, startWeek }, weeks: db.data.weeks[emp.id] ?? {} };
+const grantsOf = (db, empId) => (db.data.grants ?? []).filter(g => g.employeeId === empId);
+
+// Everything an employee app needs: contract, weeks, the company calendar, leave grants and requests, limits.
+const snapshot = (db, emp, holidays = {}) => {
+  const { id, name, contractHours, workingDays = 5, vacationHours = 0, illnessHours = 0, debtLimits = true } = emp;
+  const s = db.data.settings ?? {};
+  return {
+    employee: { id, name, contractHours, workingDays, startDate: L.startOf(emp), vacationHours, illnessHours, debtLimits },
+    weeks: db.data.weeks[emp.id] ?? {},
+    holidays,
+    grants: grantsOf(db, emp.id),
+    requests: (db.data.requests ?? []).filter(r => r.employeeId === emp.id),
+    company: { vacationNoticeDays: s.vacationNoticeDays ?? 14, debtSoft: s.debtSoft ?? null, debtHard: s.debtHard ?? null },
+  };
 };
 
-function createServer(db, { key, cert }, onChange = () => {}) {
+// hooks.onChange: the database changed. hooks.holidays(): the company calendar, date -> { name, kind }.
+function createServer(db, { key, cert }, { onChange = () => {}, holidays = () => ({}) } = {}) {
   const streams = new Set(); // open /api/events connections: { token, res }
 
   // Push every connected employee their current data. Streams whose code was revoked are closed.
   const broadcast = () => {
     for (const s of streams) {
       const emp = db.data.employees.find(e => e.token === s.token);
-      if (emp) s.res.write(`data: ${JSON.stringify(snapshot(db, emp))}\n\n`);
+      if (emp) s.res.write(`data: ${JSON.stringify(snapshot(db, emp, holidays()))}\n\n`);
       else { s.res.end(); streams.delete(s); }
     }
   };
@@ -54,35 +66,83 @@ function createServer(db, { key, cert }, onChange = () => {}) {
       if (!emp) return send(401, { error: 'This connection code is not valid anymore. Ask your employer for a new one.' });
       const { pathname } = new URL(req.url, 'http://localhost');
 
-      if (req.method === 'GET' && pathname === '/api/me') return send(200, snapshot(db, emp));
+      if (req.method === 'GET' && pathname === '/api/me') return send(200, snapshot(db, emp, holidays()));
 
       if (req.method === 'GET' && pathname === '/api/events') { // first message is the full pull, then pushes
         res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' });
         const s = { token: emp.token, res };
         streams.add(s);
         res.on('close', () => streams.delete(s));
-        return res.write(`data: ${JSON.stringify(snapshot(db, emp))}\n\n`);
+        return res.write(`data: ${JSON.stringify(snapshot(db, emp, holidays()))}\n\n`);
       }
 
-      // The employee app sends the state it wants: its lines, and whether the week is submitted.
-      // submit:false on a submitted week is a recall. Approved weeks are locked.
+      const changed = () => { db.save(); onChange(); broadcast(); };
+
+      // Vacation requests: the employer approves or refuses them in the app.
+      if (req.method === 'POST' && pathname === '/api/requests') {
+        const b = await readBody(req);
+        const notice = db.data.settings?.vacationNoticeDays ?? 14, earliest = L.addDays(L.today(), notice);
+        if (!L.isDate(b.from) || !L.isDate(b.to) || b.from > b.to) return send(400, { error: 'Pick the first and the last day of the vacation.' });
+        if (b.from < earliest) return send(400, { error: `Vacation must be requested ${notice} days ahead: the first day can be ${earliest} at the earliest.` });
+        if (b.to > L.addDays(b.from, 365)) return send(400, { error: 'One request can cover a year at most.' });
+        const r = { id: crypto.randomUUID(), employeeId: emp.id, from: b.from, to: b.to, note: String(b.note ?? '').slice(0, 500), status: 'pending', createdAt: new Date().toISOString() };
+        (db.data.requests ??= []).push(r);
+        changed();
+        return send(201, r);
+      }
+      const rq = /^\/api\/requests\/([\w-]+)$/.exec(pathname);
+      if (req.method === 'DELETE' && rq) { // cancel a request the employer hasn't answered yet
+        const r = db.data.requests?.find(x => x.id === rq[1] && x.employeeId === emp.id);
+        if (!r || r.status !== 'pending') return send(409, { error: 'Your employer already answered this request.' });
+        db.data.requests = db.data.requests.filter(x => x !== r);
+        changed();
+        return send(200, {});
+      }
+
+      // The employee app sends the week as it wants it: its lines, its goals, and how far it is submitted
+      // (submittedThrough lower than before = recall). Approved days, vacation lines and the employer's goals are kept.
       const m = /^\/api\/weeks\/([\d-]+)$/.exec(pathname);
       if (!m || !L.isWeekStart(m[1]) || req.method !== 'PUT') return send(404, { error: 'Not found' });
-      const ws = m[1];
+      const ws = m[1], end = L.addDays(ws, 6);
       const body = await readBody(req);
       const weeks = (db.data.weeks[emp.id] ??= {});
-      const doc = weeks[ws] ?? { status: 'draft', entries: [] };
-      if (doc.status === 'approved') return send(409, { error: 'This week was already approved.', week: doc });
-      try { doc.entries = L.cleanEntries(ws, body.entries); } catch (e) { return send(400, { error: e.message }); }
-      const now = new Date().toISOString();
-      doc.updatedAt = now;
-      if (body.submit && doc.status !== 'submitted') Object.assign(doc, { status: 'submitted', submittedAt: now, contractMinutes: Math.round(emp.contractHours * 60) });
-      if (!body.submit && doc.status === 'submitted') { doc.status = 'draft'; delete doc.submittedAt; delete doc.contractMinutes; }
+      const old = L.normalizeWeek(weeks[ws] ?? { entries: [] }, ws);
+      let sent;
+      try { sent = L.cleanEntries(ws, body.entries); } catch (e) { return send(400, { error: e.message }); }
+      const employers = e => L.dayApproved(old, e.date) || e.kind === 'vacation';
+      const entries = [...old.entries.filter(employers), ...sent.filter(e => !employers(e))];
+      const approvedSig = list => JSON.stringify(list.filter(e => L.dayApproved(old, e.date) && e.kind !== 'vacation').sort((a, b) => a.id.localeCompare(b.id)));
+      const ignored = approvedSig(sent) !== approvedSig(old.entries);
+
+      const all = L.lines(emp, ws, { ...old, entries }, holidays());
+      const over = L.weekDays(ws).find(d => L.dayTotal(all, d) > L.DAY_MAX);
+      if (over) return send(400, { error: `More than 24 h on ${over} (holidays included).` });
+      const before = L.balances(emp, weeks, grantsOf(db, emp.id)), after = L.balances(emp, { ...weeks, [ws]: { ...old, entries } }, grantsOf(db, emp.id));
+      for (const b of ['illness', 'free']) {
+        if (after[b] < 0 && after[b] < before[b]) return send(400, { error: `Not enough ${L.KIND_LABEL[b].toLowerCase()} left for these lines.` });
+      }
+
+      let through = body.submittedThrough ?? null;
+      if (through !== null && (!L.isDate(through) || through < ws || through > end)) return send(400, { error: 'Invalid submission date' });
+      if (!through || (old.approvedThrough && through < old.approvedThrough)) through = old.approvedThrough || null;
+      const doc = { ...old, entries, updatedAt: new Date().toISOString() };
+      if ((through || '') > (old.submittedThrough || '')) {
+        Object.assign(doc, { submittedAt: doc.updatedAt, rejected: false, contractMinutes: old.contractMinutes ?? Math.round(emp.contractHours * 60) });
+      }
+      if (through) doc.submittedThrough = through;
+      else { delete doc.submittedThrough; delete doc.submittedAt; delete doc.contractMinutes; }
+
+      const text = v => (typeof v === 'string' ? v.slice(0, 500) : '');
+      const g = body.goals ?? {}, og = old.goals ?? {};
+      doc.goals = { week: { employer: og.week?.employer ?? '', employee: text(g.week?.employee) }, days: {} };
+      for (const d of L.weekDays(ws)) {
+        const employer = og.days?.[d]?.employer ?? '', employee = text(g.days?.[d]?.employee);
+        if (employer || employee) doc.goals.days[d] = { employer, employee };
+      }
+      doc.status = L.weekStatus(doc);
       weeks[ws] = doc;
-      db.save();
-      onChange();
-      broadcast();
-      send(200, doc);
+      changed();
+      send(200, { week: doc, ignored });
     } catch (e) {
       send(e.status || 500, { error: e.message });
     }
@@ -91,14 +151,43 @@ function createServer(db, { key, cert }, onChange = () => {}) {
   return server;
 }
 
-// Employer decision. Approve only a submitted week; return (reject) a submitted or approved one.
+// Employer decision on the days waiting in a week. Approve: they are locked for good. Return: they go back to the
+// employee with a comment; with nothing waiting, a return reopens the approved days.
 function review(db, empId, ws, status, comment = '') {
-  const doc = db.data.weeks[empId]?.[ws];
-  const allowed = status === 'approved' ? ['submitted'] : status === 'rejected' ? ['submitted', 'approved'] : [];
-  if (!doc || !allowed.includes(doc.status)) throw new Error('This week is not waiting for review.');
-  Object.assign(doc, { status, comment: String(comment).slice(0, 2000), reviewedAt: new Date().toISOString() });
+  const doc = L.normalizeWeek(db.data.weeks[empId]?.[ws], ws);
+  const pending = doc?.status === 'submitted';
+  if (status === 'approved' && pending) Object.assign(doc, { approvedThrough: doc.submittedThrough, rejected: false });
+  else if (status === 'rejected' && (pending || doc?.approvedThrough)) {
+    if (pending && doc.approvedThrough) doc.submittedThrough = doc.approvedThrough;
+    else { delete doc.submittedThrough; delete doc.approvedThrough; }
+    doc.rejected = true;
+  } else throw new Error('This week is not waiting for review.');
+  Object.assign(doc, { comment: String(comment).slice(0, 2000), reviewedAt: new Date().toISOString() });
+  doc.status = L.weekStatus(doc);
   db.save();
   return doc;
+}
+
+// Employer decision on a vacation request. Approved: each working day of the range (not a holiday, not already
+// approved) gets a vacation line of the day's contract share, while vacation hours are left on that day.
+function reviewRequest(db, id, status, comment = '', holidays = {}) {
+  const r = db.data.requests?.find(x => x.id === id);
+  if (!r || r.status !== 'pending') throw new Error('This request was already answered or cancelled.');
+  if (!['approved', 'refused'].includes(status)) throw new Error('Unknown decision');
+  const emp = db.data.employees.find(e => e.id === r.employeeId);
+  Object.assign(r, { status, comment: String(comment).slice(0, 2000), reviewedAt: new Date().toISOString(), filled: 0 });
+  const weeks = (db.data.weeks[emp.id] ??= {});
+  for (let d = r.from; status === 'approved' && d <= r.to; d = L.addDays(d, 1)) {
+    if (!L.isWorkingDay(emp, d) || d < L.startOf(emp) || holidays[d]) continue;
+    const ws = L.mondayOf(d), doc = L.normalizeWeek((weeks[ws] ??= { entries: [] }), ws);
+    if (L.dayApproved(doc, d)) continue;
+    const minutes = Math.min(L.dailyShare(emp, doc), L.balances(emp, weeks, grantsOf(db, emp.id), d).vacation, L.DAY_MAX - L.dayTotal(doc.entries, d));
+    if (minutes <= 0) continue;
+    doc.entries.push({ id: crypto.randomUUID(), date: d, minutes, note: r.note ? `Vacation — ${r.note}` : 'Vacation', kind: 'vacation' });
+    r.filled += minutes;
+  }
+  db.save();
+  return r;
 }
 
 // Network adapters with addresses employees can use (link-local IPv6 needs a zone id, so it is left out).
@@ -188,4 +277,4 @@ function unreachable(err, url) {
     + '(reinstalling Timesheet there with the firewall option ticked fixes it).';
 }
 
-module.exports = { createServer, review, adapters, publicAddress, makeCertificate, fingerprint, certFingerprint, employerRequest, unreachable };
+module.exports = { createServer, review, reviewRequest, snapshot, adapters, publicAddress, makeCertificate, fingerprint, certFingerprint, employerRequest, unreachable };

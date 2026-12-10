@@ -20,6 +20,9 @@ const P = {
   inbox: '<path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.5 5.1L2 12v6a2 2 0 002 2h16a2 2 0 002-2v-6l-3.5-6.9A2 2 0 0016.8 4H7.2a2 2 0 00-1.7 1.1z"/>',
   settings: '<path d="M4 7h10M18 7h2M4 17h2M10 17h10"/><circle cx="16" cy="7" r="2"/><circle cx="8" cy="17" r="2"/>',
   lock: '<rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 018 0v4"/>',
+  flag: '<path d="M5 21V4M5 4h11l-2 4 2 4H5"/>',
+  sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
+  alert: '<path d="M12 9v4M12 17h.01"/><path d="M10.3 3.9L1.8 18a2 2 0 001.7 3h17a2 2 0 001.7-3L13.7 3.9a2 2 0 00-3.4 0z"/>',
 };
 const ico = name => `<svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${P[name]}</svg>`;
 
@@ -27,19 +30,31 @@ const fmtH = min => `${L.fmt(min)} h`;
 const signed = min => (min > 0 ? '+' : '') + L.fmt(min);
 const day = (d, opts) => L.fromISO(d).toLocaleDateString('en', opts);
 const longDate = d => day(d, { month: 'short', day: 'numeric', year: 'numeric' });
+const shortDay = d => day(d, { weekday: 'short' });
+const range = (a, b) => (a === b ? longDate(a) : `${day(a, { month: 'short', day: 'numeric' })} – ${longDate(b)}`);
 const when = iso => (iso ? new Date(iso).toLocaleString('en', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '');
 const initials = name => name.split(/\s+/).filter(Boolean).map(w => w[0]).join('').slice(0, 2).toUpperCase();
 const STATUS = { draft: 'Draft', submitted: 'Submitted', approved: 'Approved', rejected: 'Returned' };
-const DEL = `<button class="del" tabindex="-1" title="Delete line" aria-label="Delete line">${ico('x')}</button>`;
-const GHOST = '<td><input class="cell hours" data-col="h" placeholder="0:00" aria-label="Hours"></td><td><input class="cell" data-col="n" placeholder="Add a line…" maxlength="2000" aria-label="Justification"></td><td></td>';
+const REQ = { pending: ['submitted', 'Waiting'], approved: ['approved', 'Approved'], refused: ['rejected', 'Refused'] };
+const DEL = `<button class="del" tabindex="-1" title="Erase line (Delete)" aria-label="Erase line">${ico('x')}</button>`;
+const NOTE = (v = '') => `<textarea class="cell note" data-col="n" rows="1" maxlength="2000" placeholder="${v ? '' : 'Add a line…'}" aria-label="Justification (Alt+Enter: new line)">${esc(v)}</textarea>`;
+const GHOST = `<td><input class="cell hours" data-col="h" placeholder="0:00" aria-label="Hours"></td><td>${NOTE()}</td><td></td>`;
 
-let local, db = null, empId = null, ws = L.mondayOf(L.today()), online = null, pushTimer, pushing = false;
+let local, db = null, empId = null, ws = L.mondayOf(L.today()), online = null, pushTimer, pushing = false, lastDay = L.today(), pushError = '';
+let clip = null; // copied line: { minutes, note }
+const undoStack = [], redoStack = [];
 
 const isEmployer = () => local.role === 'employer';
 const profile = () => (isEmployer() ? db.employees.find(e => e.id === empId) : local.cache.employee);
 const weeks = () => (isEmployer() ? db.weeks[empId] ?? {} : local.cache.weeks);
 const weekDoc = (w = ws) => weeks()[w] ?? { status: 'draft', entries: [] };
-const editable = () => !isEmployer() && ['draft', 'rejected'].includes(weekDoc().status);
+const hol = () => (isEmployer() ? db.holidays : local.cache.holidays) ?? {};
+const company = () => (isEmployer() ? db.settings : local.cache.company) ?? {};
+const grantsOf = () => (isEmployer() ? db.grants.filter(g => g.employeeId === empId) : local.cache.grants) ?? [];
+const requestsOf = () => (isEmployer() ? db.requests.filter(r => r.employeeId === empId) : local.cache.requests) ?? [];
+const weekLines = (w = ws) => L.lines(profile(), w, weekDoc(w), hol());
+const balancesOf = () => L.balances(profile(), weeks(), grantsOf());
+const dayOpen = d => !isEmployer() && !L.dayLocked(weekDoc(), d);
 const ensureWeek = (w = ws) => (local.cache.weeks[w] ??= { status: 'draft', entries: [] });
 const saveLocal = () => call('local:save', local);
 const goWeek = n => { ws = L.addDays(ws, n); render(); };
@@ -59,12 +74,16 @@ async function start() {
     window.api.onDbChanged(reloadDb);
     render();
     if (!db.employees.length) openEmployees();
+    checkLimits();
   } else {
+    for (const [w, doc] of Object.entries(local.cache.weeks)) L.normalizeWeek(doc, w); // weeks saved by 0.0.x
     window.api.onRemote((kind, data) => (kind === 'snapshot' ? applySnapshot(data) : setOnline({ online: true, offline: false, denied: 'denied' }[data])));
+    closeDays();
     render();
     if (local.server) call('events:start'); else openConnect(true);
     setInterval(tick, 1000);
     tick();
+    checkLimits();
   }
 }
 
@@ -72,12 +91,14 @@ async function reloadDb() {
   db = await call('db:get');
   if (!db.employees.some(e => e.id === empId)) empId = db.employees[0]?.id ?? null;
   render();
+  checkLimits();
 }
 
 /* ---------- rendering ---------- */
 
 function render() {
   renderHeader();
+  renderGoal();
   renderSummary();
   renderBanner();
   renderGrid();
@@ -95,7 +116,7 @@ function renderHeader() {
   if (emp) {
     $('#empPick').hidden = !db.employees.length;
     $('#empPick').innerHTML = db.employees.map(e => `<option value="${esc(e.id)}"${e.id === empId ? ' selected' : ''}>${esc(e.name)}</option>`).join('');
-    const n = pendingReviews().length;
+    const n = pendingReviews().length + pendingRequests().length;
     $('#reviewBtn').innerHTML = `${ico('inbox')}<span class="lbl">To review</span>${n ? `<span class="badge">${n}</span>` : ''}`;
   } else {
     renderTimer();
@@ -107,12 +128,23 @@ function renderDebt() {
   const p = profile(), el = $('#debt');
   el.hidden = !p;
   if (!p) return;
-  const d = L.debt(p, weeks());
-  el.className = `chip debt ${L.debtLevel(d, p)}`;
+  const d = L.debt(p, weeks(), hol()), lim = L.limitLevel(d, p, company()), c = company();
+  el.className = `chip debt ${lim === 'hard' ? 'bad' : lim === 'soft' ? 'warn' : L.debtLevel(d, p)}`;
   el.innerHTML = `<span class="dot"></span><span class="lbl">Hours debt</span><b>${signed(d)} h</b>`;
-  el.title = `${d > 0 ? 'Hours owed' : d < 0 ? 'Hours ahead of contract' : 'Even with contract'} since ${longDate(p.startWeek)}.\n` +
-    'Each finished or submitted week adds its contract hours minus the hours worked.\n' +
-    'Green: ahead · Orange: less than one week owed · Red: more than one week owed.';
+  el.title = `${d > 0 ? 'Hours owed' : d < 0 ? 'Hours ahead of contract' : 'Even with contract'} since the contract start (${longDate(L.startOf(p))}).\n` +
+    'Past weeks count in full; the current week counts its submitted days.\n' +
+    (c.debtSoft != null || c.debtHard != null ? `Company limits: ${c.debtSoft != null ? `warning at ${c.debtSoft} h` : ''}${c.debtSoft != null && c.debtHard != null ? ', ' : ''}${c.debtHard != null ? `hard limit at ${c.debtHard} h` : ''}${p.debtLimits === false ? ' (not applied to this employee)' : ''}.`
+      : 'Green: ahead · Orange: less than one week owed · Red: more than one week owed.');
+}
+
+function renderGoal() {
+  const el = $('#goalbar'), p = profile();
+  el.hidden = !p;
+  if (!p) return;
+  const g = weekDoc().goals?.week ?? {}, mine = isEmployer() ? 'employer' : 'employee';
+  const part = (who, label) => (g[who] ? `<span class="goal-part"><small>${label}</small>${esc(g[who])}</span>` : '');
+  el.innerHTML = `${ico('flag')}<b>Week goal</b>${part('employer', isEmployer() ? 'You' : 'Employer')}${part('employee', isEmployer() ? esc(p.name) : 'You')}` +
+    `${g.employer || g.employee ? '' : '<span class="muted">None set</span>'}<span class="spacer"></span><button class="btn link" data-act="weekGoal">${g[mine] ? 'Edit your goal' : 'Set your goal'}</button>`;
 }
 
 function renderSummary() {
@@ -124,55 +156,74 @@ function renderSummary() {
       : `<div class="empty">${ico('clock')}<b>Not connected</b><span>Connect to your employer to load your contract and start logging hours.</span><button class="btn primary" data-act="connect">Connect</button></div>`;
     return;
   }
-  const doc = weekDoc(), total = L.worked(doc.entries), contract = L.contractMinutes(p, doc), left = contract - total;
-  const pct = contract ? Math.min(100, (total / contract) * 100) : 0;
+  const doc = weekDoc(), total = L.worked(weekLines()), contract = L.weekDue(p, doc, ws), left = contract - total;
+  const pct = contract ? Math.min(100, (total / contract) * 100) : 0, today = L.today(), current = L.mondayOf(today);
   // This week only: where she stands against the contract spread over her working days, up to the end of today.
   let pace = '';
-  const open = ['draft', 'rejected'].includes(doc.status); // submitted/approved weeks are settled: no schedule, just short or over
-  if (open && ws === L.mondayOf(L.today())) {
-    const days = p.workingDays || 5, wd = L.weekDays(ws), due = L.dueSoFar(p, doc, ws), diff = total - due;
-    const range = days > 1 ? `${day(wd[0], { weekday: 'short' })}–${day(wd[days - 1], { weekday: 'short' })}` : day(wd[0], { weekday: 'short' });
-    pace = ` · <span class="tx-${diff < 0 ? 'warn' : 'good'}" title="Target by the end of today: ${fmtH(due)} (${fmtH(Math.round(contract / days))} per working day, ${range})">${
+  if (ws === current && (doc.submittedThrough || '') < today) {
+    const days = p.workingDays || 5, wd = L.weekDays(ws), due = L.dueSoFar(p, doc, ws), diff = L.worked(weekLines().filter(e => e.date <= today)) - due;
+    const span = days > 1 ? `${shortDay(wd[0])}–${shortDay(wd[days - 1])}` : shortDay(wd[0]);
+    pace = ` · <span class="tx-${diff < 0 ? 'warn' : 'good'}" title="Target by the end of today: ${fmtH(due)} (${fmtH(L.dailyShare(p, doc))} per working day, ${span})">${
       diff < 0 ? `${fmtH(-diff)} behind schedule` : diff > 0 ? `${fmtH(diff)} ahead of schedule` : 'on schedule'}</span>`;
   }
+  const b = balancesOf(), free = b.free || grantsOf().some(g => g.bucket === 'free');
   el.innerHTML = `
     <div class="sum-hours">
       <div class="sum-total"><b>${L.fmt(total)}</b><span>of ${fmtH(contract)}${isEmployer() ? ` · ${esc(p.name)}` : ''}</span></div>
       <div class="progress${left <= 0 ? ' done' : ''}"><i style="width:${pct}%"></i></div>
-      <div class="sum-sub">${left > 0 ? `${fmtH(left)} ${!open || ws < L.mondayOf(L.today()) ? 'short' : 'left to complete the week'}` : left < 0 ? `${fmtH(-left)} over contract` : 'Contract hours complete'}${pace}</div>
+      <div class="sum-sub">${left > 0 ? `${fmtH(left)} ${ws < current ? 'short' : 'left to complete the week'}` : left < 0 ? `${fmtH(-left)} over contract` : 'Contract hours complete'}${pace}</div>
+      <div class="bal" title="Leave left until ${longDate(b.resetOn)}, the contract anniversary. Granted hours last until their expiry date.">${ico('sun')}
+        Vacation <b>${fmtH(b.vacation)}</b> · Illness leave <b>${fmtH(b.illness)}</b>${free ? ` · Free hours <b>${fmtH(b.free)}</b>` : ''}<span class="muted"> left · resets ${longDate(b.resetOn)}</span></div>
     </div>
     <div class="sum-status"><span class="status s-${doc.status}">${STATUS[doc.status]}</span><span class="sum-meta">${statusMeta(doc)}</span></div>
     <div class="sum-actions">${summaryButtons(doc)}</div>`;
 }
 
 function statusMeta(doc) {
-  const queued = !isEmployer() && local.dirty[ws];
-  if (doc.status === 'submitted') return queued ? 'Will be sent when your employer is reachable' : `Sent ${when(doc.submittedAt)} · awaiting approval`;
-  if (doc.status === 'approved') return `Approved ${when(doc.reviewedAt)}`;
-  if (doc.status === 'rejected') return `Returned ${when(doc.reviewedAt)}`;
+  const queued = !isEmployer() && local.dirty[ws], end = L.addDays(ws, 6);
+  if (doc.status === 'submitted') {
+    return queued ? 'Will be sent when your employer is reachable'
+      : `Through ${shortDay(doc.submittedThrough)} · sent ${when(doc.submittedAt)}${doc.approvedThrough ? ` · approved through ${shortDay(doc.approvedThrough)}` : ''}`;
+  }
+  if (doc.status === 'approved') return doc.approvedThrough < end ? `Through ${shortDay(doc.approvedThrough)} · later days still open` : `Approved ${when(doc.reviewedAt)}`;
+  if (doc.status === 'rejected') return `Returned ${when(doc.reviewedAt)}${doc.approvedThrough ? ` · approved through ${shortDay(doc.approvedThrough)}` : ''}`;
   if (isEmployer()) return 'Not submitted yet';
   return queued ? (online === true ? 'Saving…' : 'Saved on this computer') : 'All changes saved';
 }
 
 function summaryButtons(doc) {
   if (isEmployer()) {
-    if (doc.status === 'submitted') return `<button class="btn" data-act="return">${ico('undo')} Return…</button><button class="btn good" data-act="approve">${ico('check')} Approve</button>`;
-    return doc.status === 'approved' ? `<button class="btn" data-act="return">${ico('undo')} Return…</button>` : '';
+    if (doc.status === 'submitted') return `<button class="btn" data-act="return">${ico('undo')} Return…</button><button class="btn good" data-act="approve">${ico('check')} Approve through ${shortDay(doc.submittedThrough)}</button>`;
+    return doc.approvedThrough ? `<button class="btn" data-act="return">${ico('undo')} Reopen…</button>` : '';
   }
-  if (doc.status === 'submitted') return `<button class="btn" data-act="recall">${ico('undo')} Recall</button>`;
-  if (doc.status === 'approved') return `<span class="locked">${ico('lock')} Locked</span>`;
-  return `<button class="btn primary" data-act="submit">${ico('send')} ${doc.status === 'rejected' ? 'Resubmit' : 'Submit timesheet'}</button>`;
+  const out = [], through = L.submitThrough(profile(), ws, doc, hol());
+  if (doc.status === 'submitted') out.push(`<button class="btn" data-act="recall">${ico('undo')} Recall</button>`);
+  if (through) out.push(`<button class="btn primary" data-act="submit" title="Submits every open day up to ${day(through, { weekday: 'long' })}. Later days stay open.">${ico('send')} ${doc.status === 'rejected' ? 'Resubmit' : 'Submit'} through ${shortDay(through)}</button>`);
+  else if (doc.approvedThrough >= L.addDays(ws, 6)) out.push(`<span class="locked">${ico('lock')} Locked</span>`);
+  else if (!out.length) out.push(`<button class="btn primary" disabled>${ico('send')} Submit</button>`);
+  return out.join('');
 }
 
 function renderBanner() {
-  const doc = weekDoc();
-  $('#banner').innerHTML = profile() && doc.status === 'rejected'
-    ? `<div class="banner">${ico('undo')}<div><b>${isEmployer() ? 'Returned to employee' : 'Returned by your employer'}</b>${doc.comment ? ` — “${esc(doc.comment)}”` : ''}${isEmployer() ? '' : '<div class="muted">Fix the lines below, then resubmit.</div>'}</div></div>`
-    : '';
+  const doc = weekDoc(), p = profile(), out = [];
+  if (p) {
+    const d = L.debt(p, weeks(), hol()), lim = L.limitLevel(d, p, company());
+    if (lim) {
+      const c = company(), limit = lim === 'hard' ? c.debtHard : c.debtSoft, who = isEmployer() ? `${esc(p.name)}'s hours debt` : 'Your hours debt';
+      const tail = isEmployer() ? (lim === 'hard' ? 'Time to act.' : 'Keep an eye on it.') : lim === 'hard' ? 'Your employer has been notified.' : 'Plan extra hours to catch up.';
+      out.push(`<div class="banner ${lim === 'hard' ? 'bad' : ''}">${ico('alert')}<div><b>${who} is ${fmtH(d)}</b>, past the ${lim === 'hard' ? 'hard limit' : 'warning limit'} of ${limit} h. ${tail}</div></div>`);
+    }
+    if (doc.status === 'rejected') {
+      out.push(`<div class="banner">${ico('undo')}<div><b>${isEmployer() ? 'Returned to employee' : 'Returned by your employer'}</b>${doc.comment ? ` — “${esc(doc.comment)}”` : ''}${isEmployer() ? '' : '<div class="muted">Fix the open days below, then resubmit.</div>'}</div></div>`);
+    }
+  }
+  $('#banner').innerHTML = out.join('');
 }
 
 function renderGrid() {
-  const grid = $('#grid'), doc = weekDoc(), edit = editable(), today = L.today();
+  const grid = $('#grid'), p = profile();
+  if (!p) return;
+  const doc = weekDoc(), today = L.today(), h = hol(), auto = L.holidayLines(p, ws, doc, h);
   const a = document.activeElement;
   const focus = grid.contains(a) && a.dataset.col
     ? { id: a.closest('tr').dataset.id, date: a.closest('tbody').dataset.date, col: a.dataset.col, sel: [a.selectionStart, a.selectionEnd] }
@@ -180,18 +231,27 @@ function renderGrid() {
   let html = `<colgroup><col class="c-day"><col class="c-hours"><col><col class="c-x"></colgroup>
     <thead><tr><th>Day</th><th class="r">Hours</th><th>Justification</th><th></th></tr></thead>`;
   for (const d of L.weekDays(ws)) {
-    const rows = doc.entries.filter(e => e.date === d && (e.minutes || e.note.trim() || e.id === focus?.id));
-    const lines = rows.map(e => (edit ? editLine(e) : readLine(e)));
-    if (edit) lines.push(GHOST);
-    if (!lines.length) lines.push('<td class="ro r muted">—</td><td class="ro"></td><td></td>');
-    const total = L.worked(rows), weekend = L.fromISO(d).getDay() % 6 === 0;
-    const dayCell = `<td class="day-cell" rowspan="${lines.length}">
-      <div class="dname">${day(d, { weekday: 'short' })}${d === today ? '<span class="today-pill">Today</span>' : ''}</div>
+    const open = dayOpen(d), dayAuto = auto.filter(e => e.date === d);
+    const rows = doc.entries.filter(e => e.date === d && (e.minutes || e.note.trim() || e.kind || e.id === focus?.id));
+    const lines = [
+      ...dayAuto.map(e => [` data-auto="${esc(e.id)}"`, readLine(e, false)]),
+      ...rows.map(e => [` data-id="${esc(e.id)}"`, open && !e.kind ? editLine(e) : readLine(e, open && e.kind !== 'vacation')]),
+    ];
+    if (open) lines.push([' class="ghost"', GHOST]);
+    if (!lines.length) lines.push(['', '<td class="ro r muted">—</td><td class="ro"></td><td></td>']);
+    const total = L.worked([...rows, ...dayAuto]), weekend = L.fromISO(d).getDay() % 6 === 0;
+    const g = doc.goals?.days?.[d] ?? {};
+    const tip = [h[d] && `${h[d].kind === 'given' ? 'Given day' : 'Holiday'}: ${h[d].name}`, g.employer && `Employer's goal: ${g.employer}`,
+      g.employee && `${isEmployer() ? "Employee's" : 'Your'} goal: ${g.employee}`].filter(Boolean).join('\n');
+    const state = L.dayApproved(doc, d) ? ['approved', 'Approved'] : L.dayLocked(doc, d) ? ['pending', 'Submitted'] : null;
+    const dayCell = `<td class="day-cell" rowspan="${lines.length}"${tip ? ` title="${esc(tip)}"` : ''}>
+      <div class="dname">${shortDay(d)}${d === today ? '<span class="today-pill">Today</span>' : ''}${g.employer || g.employee ? `<span class="goal-dot">${ico('flag')}</span>` : ''}</div>
       <div class="ddate">${day(d, { month: 'short', day: 'numeric' })}</div>
-      <div class="dtot${total > 1440 ? ' over' : ''}" data-d="${d}">${total ? fmtH(total) : ''}</div></td>`;
-    const trAttr = i => (i < rows.length ? ` data-id="${esc(rows[i].id)}"` : edit ? ' class="ghost"' : '');
-    html += `<tbody class="day${d === today ? ' today' : ''}${weekend ? ' weekend' : ''}" data-date="${d}">` +
-      lines.map((l, i) => `<tr${trAttr(i)}>${i ? '' : dayCell}${l}</tr>`).join('') + '</tbody>';
+      ${h[d] ? `<div class="hname">${esc(h[d].name)}</div>` : ''}
+      <div class="dtot${total > L.DAY_MAX ? ' over' : ''}" data-d="${d}">${total ? fmtH(total) : ''}</div>
+      ${state ? `<div class="dstate ${state[0]}">${state[1]}</div>` : ''}</td>`;
+    const cls = ['day', d === today && 'today', weekend && 'weekend', h[d] && 'holiday', !open && !isEmployer() && 'closed'].filter(Boolean).join(' ');
+    html += `<tbody class="${cls}" data-date="${d}">` + lines.map(([attr, l], i) => `<tr${attr}>${i ? '' : dayCell}${l}</tr>`).join('') + '</tbody>';
   }
   grid.innerHTML = html;
   if (focus) {
@@ -201,27 +261,34 @@ function renderGrid() {
     el?.setSelectionRange(...focus.sel);
   }
 }
-const editLine = e => `<td><input class="cell hours" data-col="h" value="${L.fmt(e.minutes)}" aria-label="Hours"></td><td><input class="cell" data-col="n" value="${esc(e.note)}" maxlength="2000" aria-label="Justification"></td><td>${DEL}</td>`;
-const readLine = e => `<td class="ro r num">${L.fmt(e.minutes)}</td><td class="ro">${esc(e.note) || '<span class="muted">—</span>'}</td><td></td>`;
+const editLine = e => `<td><input class="cell hours" data-col="h" value="${L.fmt(e.minutes)}" aria-label="Hours"></td><td>${NOTE(e.note)}</td><td>${DEL}</td>`;
+const kindTag = e => (e.kind ? `<span class="kind k-${e.kind}">${L.KIND_LABEL[e.kind]}</span>` : '');
+function readLine(e, erasable) {
+  const label = L.KIND_LABEL[e.kind] ?? '', text = label && e.note.startsWith(label) ? e.note.slice(label.length).replace(/^ — /, '') : e.note;
+  return `<td class="ro r num">${L.fmt(e.minutes)}</td><td class="ro note-ro">${kindTag(e)}${esc(text) || (e.kind ? '' : '<span class="muted">—</span>')}</td><td>${erasable ? DEL : ''}</td>`;
+}
 
 function renderDayTotals() {
-  const entries = weekDoc().entries;
+  const all = weekLines();
   for (const el of document.querySelectorAll('.dtot')) {
-    const m = L.worked(entries.filter(e => e.date === el.dataset.d));
+    const m = L.dayTotal(all, el.dataset.d);
     el.textContent = m ? fmtH(m) : '';
-    el.classList.toggle('over', m > 1440);
+    el.classList.toggle('over', m > L.DAY_MAX);
   }
 }
 
 /* ---------- spreadsheet editing ---------- */
 
+const afterEdit = () => { markDirty(ws); renderSummary(); renderDebt(); renderDayTotals(); };
+
 function bindGrid() {
   const grid = $('#grid');
   grid.addEventListener('input', e => {
-    const inp = e.target, tr = inp.closest('tr'), doc = ensureWeek();
+    const inp = e.target, tr = inp.closest('tr'), d = tr.parentElement.dataset.date, doc = ensureWeek();
+    if (!inp.dataset.cp) { checkpoint(); inp.dataset.cp = '1'; } // one undo step per field edit
     let entry = doc.entries.find(x => x.id === tr.dataset.id);
     if (!entry) { // typing in the blank line turns it into a real line and adds a new blank one below
-      entry = { id: crypto.randomUUID(), date: tr.parentElement.dataset.date, minutes: 0, note: '' };
+      entry = { id: crypto.randomUUID(), date: d, minutes: 0, note: '' };
       doc.entries.push(entry);
       tr.dataset.id = entry.id;
       tr.classList.remove('ghost');
@@ -231,19 +298,18 @@ function bindGrid() {
       ghost.innerHTML = GHOST;
       tr.after(ghost);
       tr.parentElement.querySelector('.day-cell').rowSpan++;
+      for (const x of tr.querySelectorAll('[placeholder]')) x.placeholder = x.dataset.col === 'h' ? '0:00' : '';
     }
     if (inp.dataset.col === 'n') entry.note = inp.value;
     else {
-      const m = L.parseHours(inp.value);
-      inp.classList.toggle('invalid', m === null);
-      if (m !== null) entry.minutes = m;
+      const m = L.parseHours(inp.value), room = L.DAY_MAX - (L.dayTotal(weekLines(), d) - entry.minutes);
+      inp.classList.toggle('invalid', m === null || m > room);
+      if (m !== null && m <= room) entry.minutes = m;
     }
-    markDirty(ws);
-    renderSummary();
-    renderDebt();
-    renderDayTotals();
+    afterEdit();
   });
   grid.addEventListener('focusin', e => {
+    delete e.target.dataset.cp;
     if (e.target.dataset?.col === 'h') e.target.dataset.was = L.parseHours(e.target.value) ?? 0;
   });
   grid.addEventListener('focusout', e => {
@@ -253,32 +319,141 @@ function bindGrid() {
     if (!entry) return;
     // Typing "25" passes through a valid "2": never keep a half-typed value, go back to what the cell held before.
     if (inp.classList.contains('invalid')) {
-      toast(`“${inp.value.trim()}” isn't a valid number of hours. Use 0 to 24, like 7:30 or 7.5.`, 'bad');
+      toast(L.parseHours(inp.value) === null ? `“${inp.value.trim()}” isn't a valid number of hours. Use 0 to 24, like 7:30 or 7.5.`
+        : "A day can't have more than 24 h (holidays and leave included).", 'bad');
       entry.minutes = Number(inp.dataset.was) || 0;
-      markDirty(ws);
-      renderSummary();
-      renderDebt();
-      renderDayTotals();
+      afterEdit();
     }
     inp.value = L.fmt(entry.minutes);
     inp.classList.remove('invalid');
   });
   grid.addEventListener('keydown', e => {
-    const inp = e.target, dir = { ArrowDown: 1, Enter: e.shiftKey ? -1 : 1, ArrowUp: -1 }[e.key];
-    if (!dir || !inp.dataset?.col || e.altKey) return;
-    e.preventDefault();
-    const cells = [...grid.querySelectorAll(`[data-col="${inp.dataset.col}"]`)];
-    const next = cells[cells.indexOf(inp) + dir];
-    if (next) { next.focus(); next.select(); }
+    const inp = e.target, col = inp.dataset?.col;
+    if (!col) return;
+    const tr = inp.closest('tr'), d = tr.parentElement.dataset.date;
+    if (e.key === 'Enter' && e.altKey && col === 'n') { // a new line inside the justification
+      e.preventDefault();
+      inp.setRangeText('\n', inp.selectionStart, inp.selectionEnd, 'end');
+      inp.dispatchEvent(new Event('input', { bubbles: true }));
+    } else if ((e.key === 'Enter' || e.key === 'Tab') && !e.altKey && !e.ctrlKey) {
+      e.preventDefault();
+      nextField(inp, e.shiftKey ? -1 : 1);
+    } else if ((e.key === 'ArrowDown' || e.key === 'ArrowUp') && !e.altKey && !e.ctrlKey) {
+      const v = inp.value, at = inp.selectionStart; // inside a multi-line justification, arrows move between its lines
+      if (col === 'n' && (e.key === 'ArrowDown' ? v.indexOf('\n', at) >= 0 : v.lastIndexOf('\n', at - 1) >= 0)) return;
+      e.preventDefault();
+      focusDay(d, e.key === 'ArrowDown' ? 1 : -1, col);
+    } else if (e.key === 'Delete' && tr.dataset.id && inp.selectionStart === inp.selectionEnd && inp.selectionEnd === inp.value.length) {
+      e.preventDefault(); // nothing to delete after the caret: erase the whole line
+      eraseLine(tr.dataset.id, col);
+    }
   });
   grid.addEventListener('click', e => {
     const tr = e.target.closest('.del')?.closest('tr');
-    if (!tr) return;
-    const doc = ensureWeek();
-    doc.entries = doc.entries.filter(x => x.id !== tr.dataset.id);
-    markDirty(ws);
-    render();
+    if (tr) eraseLine(tr.dataset.id);
   });
+  grid.addEventListener('contextmenu', dayMenu);
+}
+
+// Enter/Tab: hours -> justification -> hours of the next line of the same day; past the day's blank line, the next day.
+function nextField(inp, dir) {
+  const tb = inp.closest('tbody'), fields = [...tb.querySelectorAll('[data-col]')], next = fields[fields.indexOf(inp) + dir];
+  if (next) { next.focus(); next.select(); } else focusDay(tb.dataset.date, dir, dir > 0 ? 'h' : 'n');
+}
+
+// Arrow keys: the blank line of the next (or previous) open day, in the next week past Sunday.
+function focusDay(d, dir, col) {
+  for (let i = 1; i <= 14; i++) {
+    const target = L.addDays(d, dir * i);
+    if (L.mondayOf(target) !== ws) { ws = L.mondayOf(target); render(); }
+    const el = $(`#grid tbody[data-date="${target}"] tr.ghost [data-col="${col}"]`);
+    if (el) { el.focus(); return el.select(); }
+  }
+}
+
+function eraseLine(id, col) {
+  const doc = ensureWeek(), e = doc.entries.find(x => x.id === id);
+  if (!e || !dayOpen(e.date) || e.kind === 'vacation') return;
+  checkpoint();
+  doc.entries = doc.entries.filter(x => x !== e);
+  markDirty(ws);
+  render();
+  if (col) $(`#grid tbody[data-date="${e.date}"] tr.ghost [data-col="${col}"]`)?.focus();
+}
+
+function pasteLine(d, target) {
+  const room = L.DAY_MAX - L.dayTotal(weekLines(), d) + (target?.minutes ?? 0);
+  if (clip.minutes > room) return toast('That would put more than 24 h on this day.', 'bad');
+  checkpoint();
+  if (target) Object.assign(target, clip);
+  else ensureWeek().entries.push({ id: crypto.randomUUID(), date: d, ...clip });
+  markDirty(ws);
+  render();
+}
+
+// Completes the day up to its contract share with illness leave or free hours, within what is left.
+function fillLeave(d, kind) {
+  const p = profile(), doc = ensureWeek(), have = L.dayTotal(weekLines(), d), left = balancesOf()[kind];
+  const minutes = Math.min(L.dailyShare(p, doc) - have, left, L.DAY_MAX - have);
+  if (!L.isWorkingDay(p, d)) return toast('This is not one of your working days.', 'warn');
+  if (left <= 0) return toast(`No ${L.KIND_LABEL[kind].toLowerCase()} left.`, 'warn');
+  if (minutes <= 0) return toast('This day already has its hours.', 'warn');
+  checkpoint();
+  doc.entries.push({ id: crypto.randomUUID(), date: d, minutes, note: L.KIND_LABEL[kind], kind });
+  markDirty(ws);
+  render();
+  toast(`${fmtH(minutes)} of ${L.KIND_LABEL[kind].toLowerCase()} added to ${day(d, { weekday: 'long' })}`, 'good');
+}
+
+function dayMenu(e) {
+  const tb = e.target.closest('tbody.day');
+  if (!tb || !profile()) return;
+  e.preventDefault();
+  const d = tb.dataset.date, tr = e.target.closest('tr'), doc = weekDoc(), p = profile();
+  const entry = doc.entries.find(x => x.id === tr?.dataset.id) ?? L.holidayLines(p, ws, doc, hol()).find(x => x.id === tr?.dataset.auto);
+  const open = dayOpen(d), items = [];
+  if (!isEmployer()) {
+    if (entry) items.push(['Copy line', () => { clip = { minutes: entry.minutes, note: entry.note }; toast('Line copied'); }]);
+    if (clip && open && (tr?.classList.contains('ghost') || (entry && !entry.kind))) items.push(['Paste line', () => pasteLine(d, entry)]);
+    if (entry && open && !entry.auto && entry.kind !== 'vacation') items.push(['Erase line', () => eraseLine(entry.id), 'Delete']);
+    if (items.length) items.push('-');
+  }
+  items.push(['Day goal…', () => editGoal(d)]);
+  if (!isEmployer()) {
+    const b = balancesOf(), work = L.isWorkingDay(p, d);
+    items.push('-',
+      ['Fill with illness leave', () => fillLeave(d, 'illness'), `${fmtH(b.illness)} left`, !open || !work || b.illness <= 0],
+      ['Fill with free hours', () => fillLeave(d, 'free'), `${fmtH(b.free)} left`, !open || !work || b.free <= 0],
+      ['Request vacation for this day…', () => requestVacation(d, d)],
+      ['Request vacation for this week…', () => requestVacation(ws, L.addDays(ws, 6))]);
+  }
+  contextMenu(e.clientX, e.clientY, items);
+}
+
+// Undo/redo: whole-week snapshots of this computer's copy, taken before each change.
+function checkpoint(w = ws) {
+  undoStack.push({ w, doc: structuredClone(ensureWeek(w)) });
+  if (undoStack.length > 100) undoStack.shift();
+  redoStack.length = 0;
+}
+function undo(redo) {
+  const [from, to] = redo ? [redoStack, undoStack] : [undoStack, redoStack];
+  const step = from.at(-1);
+  if (!step) return toast(redo ? 'Nothing to redo' : 'Nothing to undo');
+  document.activeElement?.blur();
+  const cur = ensureWeek(step.w);
+  if ((cur.submittedThrough || '') !== (step.doc.submittedThrough || '')) {
+    undoStack.length = redoStack.length = 0;
+    return toast("Can't undo past a submission or a review.", 'warn');
+  }
+  from.pop();
+  to.push({ w: step.w, doc: structuredClone(cur) });
+  // vacation lines come from the employer: keep the current ones
+  cur.entries = [...step.doc.entries.filter(e => e.kind !== 'vacation'), ...cur.entries.filter(e => e.kind === 'vacation')];
+  cur.goals = step.doc.goals;
+  markDirty(step.w);
+  ws = step.w;
+  render();
 }
 
 // Every change is written to this computer first, then queued for the employer.
@@ -288,6 +463,35 @@ function markDirty(w, now = false) {
   renderSync();
   clearTimeout(pushTimer);
   pushTimer = setTimeout(pushDirty, now ? 0 : 1200);
+}
+
+// Day closure: past open days go to the nearest 15 minutes.
+function closeDays() {
+  const today = L.today();
+  for (const [w, doc] of Object.entries(local.cache.weeks)) {
+    let changed = false;
+    for (const d of L.weekDays(w)) if (d < today && !L.dayLocked(doc, d)) changed = L.roundDay(doc.entries, d) || changed;
+    if (changed) markDirty(w);
+  }
+}
+
+async function editGoal(date) {
+  const mine = isEmployer() ? 'employer' : 'employee', doc = weekDoc();
+  const cur = (date ? doc.goals?.days?.[date] : doc.goals?.week)?.[mine] ?? '';
+  const text = await promptModal(date ? `Goal for ${day(date, { weekday: 'long', month: 'short', day: 'numeric' })}` : `Goal for week ${L.weekNumber(ws)}`,
+    isEmployer() ? `Your goal (${profile().name} sees it and can add their own)` : 'Your goal (your employer sees it too)', 'Save goal', cur, 500);
+  if (text === null) return;
+  if (isEmployer()) {
+    const r = await call('db:goal', empId, ws, date, text);
+    if (r.error) toast(r.error, 'bad');
+    return reloadDb();
+  }
+  checkpoint();
+  const own = ensureWeek();
+  own.goals ??= { week: { employer: '', employee: '' }, days: {} };
+  (date ? (own.goals.days[date] ??= { employer: '', employee: '' }) : own.goals.week).employee = text;
+  markDirty(ws);
+  render();
 }
 
 /* ---------- header controls ---------- */
@@ -303,6 +507,7 @@ function bindChrome() {
   $('#peopleBtn').onclick = () => openEmployees();
   $('#reviewBtn').onclick = e => openQueue(e.currentTarget);
   $('#syncBtn').onclick = () => (!local.server || online === 'denied' ? openConnect(false) : call('events:start'));
+  $('#goalbar').onclick = e => { if (e.target.closest('[data-act=weekGoal]')) editGoal(null); };
   $('#summary').onclick = e => {
     const act = e.target.closest('[data-act]')?.dataset.act;
     ({
@@ -312,19 +517,24 @@ function bindChrome() {
     })[act]?.();
   };
   addEventListener('keydown', e => {
-    if (e.altKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight') && $('#modal').hidden) {
+    if (!$('#modal').hidden || !local) return;
+    if (e.altKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
       e.preventDefault();
       goWeek(e.key === 'ArrowLeft' ? -7 : 7);
+    } else if (e.ctrlKey && !e.altKey && !isEmployer() && ['z', 'Z', 'y', 'Y'].includes(e.key)) {
+      e.preventDefault();
+      undo(e.key.toLowerCase() === 'y' || e.shiftKey);
     }
   });
 }
 
 /* ---------- employee: sync with the employer ---------- */
 
-const gridSig = () => JSON.stringify([ws, weekDoc().status, weekDoc().entries, weekDoc().comment]);
+const gridSig = () => JSON.stringify([ws, weekDoc(), L.weekDays(ws).map(d => hol()[d])]);
 
 function afterRemote(before) {
   renderHeader();
+  renderGoal();
   renderSummary();
   if (gridSig() !== before) { renderBanner(); renderGrid(); }
 }
@@ -336,17 +546,22 @@ function applySnapshot(snap) {
   for (const [w, doc] of Object.entries(snap.weeks)) {
     if (local.dirty[w]) continue;
     const old = local.cache.weeks[w];
-    if (old?.status === 'submitted' && (doc.status === 'approved' || doc.status === 'rejected')) notifyReview(w, doc);
+    if (old?.status === 'submitted' && doc.status !== 'submitted') notifyReview(w, doc);
     local.cache.weeks[w] = doc;
   }
-  local.cache.employee = snap.employee;
+  for (const r of snap.requests ?? []) {
+    const old = (local.cache.requests ?? []).find(x => x.id === r.id);
+    if (old?.status === 'pending' && r.status !== 'pending') notifyRequest(r);
+  }
+  Object.assign(local.cache, { employee: snap.employee, holidays: snap.holidays ?? {}, grants: snap.grants ?? [], requests: snap.requests ?? [], company: snap.company ?? {} });
   setOnline(true);
   saveLocal();
   afterRemote(before);
+  checkLimits();
   pushDirty();
 }
 
-// Sends each week changed on this computer: its lines and whether it is submitted (submit:false on a submitted week = recall).
+// Sends each week changed on this computer: its lines, its goals and how far it is submitted.
 async function pushDirty() {
   if (pushing || !local.server || online === 'denied' || !Object.keys(local.dirty).length) return;
   pushing = true;
@@ -355,20 +570,18 @@ async function pushDirty() {
   try {
     for (const [w, rev] of Object.entries(local.dirty)) {
       const doc = local.cache.weeks[w];
-      const r = await call('remote', 'PUT', `/api/weeks/${w}`, { entries: doc.entries, submit: doc.status === 'submitted' });
+      const r = await call('remote', 'PUT', `/api/weeks/${w}`, { entries: doc.entries, submittedThrough: doc.submittedThrough ?? null, goals: doc.goals });
       if (r.offline) { setOnline(false); break; }
       if (r.status === 401) { setOnline('denied'); break; }
-      if (r.status === 409) { // approved on the employer side before this change arrived: the employer's copy wins
-        if (JSON.stringify(doc.entries) !== JSON.stringify(r.body.week.entries) || doc.status !== 'submitted') {
-          toast(`Week ${L.weekNumber(w)} was approved before your changes reached your employer, so they were not applied.`, 'warn');
-        }
-        local.cache.weeks[w] = r.body.week;
-        delete local.dirty[w];
-        continue;
+      if (r.status !== 200) {
+        const msg = r.body?.error || `Server error ${r.status}`;
+        if (msg !== pushError) toast(`Week ${L.weekNumber(w)} not sent: ${msg}`, 'bad', 8000);
+        pushError = msg;
+        break;
       }
-      if (r.status !== 200) { toast(r.body?.error || `Server error ${r.status}`, 'bad'); break; }
-      if (local.dirty[w] === rev) { Object.assign(doc, r.body, { entries: doc.entries }); delete local.dirty[w]; }
-      else editedMeanwhile = true;
+      pushError = '';
+      if (r.body.ignored) toast(`Some days of week ${L.weekNumber(w)} were already approved, so your changes to them were not applied.`, 'warn');
+      if (local.dirty[w] === rev) { local.cache.weeks[w] = r.body.week; delete local.dirty[w]; } else editedMeanwhile = true;
       setOnline(true);
     }
   } finally {
@@ -401,20 +614,65 @@ function renderSync() {
 function notifyReview(w, doc) {
   const ok = doc.status === 'approved';
   const title = `Week ${L.weekNumber(w)} ${ok ? 'approved' : 'returned'}`;
-  new Notification(title, { body: ok ? `Your timesheet for ${L.weekLabel(w)} was approved.` : doc.comment || 'Your employer asked for changes.' });
+  new Notification(title, { body: ok ? `Your timesheet for ${L.weekLabel(w)} was approved through ${day(doc.approvedThrough, { weekday: 'long' })}.` : doc.comment || 'Your employer asked for changes.' });
   toast(title, ok ? 'good' : 'warn');
 }
 
+function notifyRequest(r) {
+  const ok = r.status === 'approved', title = `Vacation ${ok ? 'approved' : 'refused'}: ${range(r.from, r.to)}`;
+  new Notification(title, { body: ok ? `${fmtH(r.filled ?? 0)} of vacation added to your timesheet.` : r.comment || 'Your employer refused the request.' });
+  toast(title, ok ? 'good' : 'warn', 6000);
+}
+
+// Company debt limits: warn both sides once a day; past the hard limit, a Windows notification too.
+function checkLimits() {
+  const people = isEmployer() ? db.employees.map(e => [e, db.weeks[e.id] ?? {}]) : local.cache.employee ? [[local.cache.employee, local.cache.weeks]] : [];
+  const seen = (local.notified ??= {}), c = company();
+  for (const [p, wk] of people) {
+    const d = L.debt(p, wk, hol()), lim = L.limitLevel(d, p, c), key = `${p.id}:${lim}`;
+    if (!lim || seen[key] === L.today()) continue;
+    seen[key] = L.today();
+    saveLocal();
+    const title = `${isEmployer() ? `${p.name}'s hours debt` : 'Your hours debt'} passed the ${lim === 'hard' ? 'hard' : 'warning'} limit`;
+    const body = `${fmtH(d)} owed · limit ${lim === 'hard' ? c.debtHard : c.debtSoft} h`;
+    if (lim === 'hard') new Notification(title, { body });
+    toast(`${title}: ${body}`, lim === 'hard' ? 'bad' : 'warn', 8000);
+  }
+  if (!isEmployer()) remindVacation();
+}
+
+// Once a day, when the vacation left needs booking now to be taken before the reset (with the notice period).
+function remindVacation() {
+  const p = local.cache.employee;
+  if (!p || local.vacationReminded === L.today()) return;
+  const b = L.balances(p, local.cache.weeks, local.cache.grants ?? []), notice = local.cache.company?.vacationNoticeDays ?? 14;
+  const from = L.vacationReminderFrom(p, b.vacation, b.resetOn, notice);
+  if (!from || L.today() < from) return;
+  local.vacationReminded = L.today();
+  saveLocal();
+  toast(`You still have ${fmtH(b.vacation)} of vacation to take before ${longDate(b.resetOn)}. Requests need ${notice} days' notice.`, 'warn', 10000);
+}
+
 async function submitWeek() {
-  const w = ws, p = profile(), doc = weekDoc(w);
-  if (local.timer && L.mondayOf(local.timer.date) === w) return toast('Stop the timer before submitting this week.', 'warn');
-  const total = L.worked(doc.entries), left = L.contractMinutes(p, doc) - total;
-  const ok = await confirmModal(`Submit week ${L.weekNumber(w)}?`, `
-    <p><b>${fmtH(total)}</b> logged for ${L.weekLabel(w)}.</p>
-    <p>${left > 0 ? `<span class="tx-warn">${fmtH(left)} short</span> — added to your hours debt.` : left < 0 ? `<span class="tx-good">${fmtH(-left)} over contract</span> — taken off your hours debt.` : 'Exactly your contract hours.'}</p>
-    <p class="muted">The week is locked until your employer reviews it. You can recall it before then.${online === true ? '' : ' You are offline: it will be sent as soon as your employer is reachable.'}</p>`, `${ico('send')} Submit`);
+  const w = ws, p = profile(), doc = ensureWeek(w), through = L.submitThrough(p, w, doc, hol());
+  if (!through) return toast('Nothing new to submit: fill a day first.', 'warn');
+  if (local.timer && local.timer.date <= through && L.mondayOf(local.timer.date) === w) return toast('Stop the timer before submitting that day.', 'warn');
+  const from = doc.submittedThrough ? L.addDays(doc.submittedThrough, 1) : w;
+  const days = L.weekDays(w).filter(d => d >= from && d <= through), rounded = structuredClone(doc.entries);
+  for (const d of days) L.roundDay(rounded, d);
+  const all = L.lines(p, w, { ...doc, entries: rounded }, hol());
+  const total = L.worked(all.filter(e => days.includes(e.date))), due = L.dueThrough(p, doc, w, through) - L.dueThrough(p, doc, w, L.addDays(from, -1));
+  const left = due - total, end = L.addDays(w, 6);
+  const ok = await confirmModal(`Submit ${days.length > 1 ? `${shortDay(from)} to ${shortDay(through)}` : day(through, { weekday: 'long' })}?`, `
+    <p><b>${fmtH(total)}</b> logged for ${range(from, through)} · ${fmtH(due)} due.</p>
+    <p>${left > 0 ? `<span class="tx-warn">${fmtH(left)} short</span> — added to your hours debt.` : left < 0 ? `<span class="tx-good">${fmtH(-left)} over</span> — taken off your hours debt.` : 'Exactly your contract hours.'}</p>
+    <p class="muted">Each day is rounded to the nearest 15 minutes. These days are locked until your employer reviews them; you can recall them before then.${through < end ? ' Later days of the week stay open for your next submission.' : ''}${online === true ? '' : ' You are offline: it will be sent as soon as your employer is reachable.'}</p>`, `${ico('send')} Submit`);
   if (!ok) return;
-  Object.assign(ensureWeek(w), { status: 'submitted', submittedAt: new Date().toISOString(), contractMinutes: Math.round(p.contractHours * 60) });
+  checkpoint(w);
+  for (const d of days) L.roundDay(doc.entries, d);
+  undoStack.length = redoStack.length = 0; // a submission can't be undone, only recalled
+  Object.assign(doc, { submittedThrough: through, submittedAt: new Date().toISOString(), rejected: false, contractMinutes: doc.contractMinutes ?? Math.round(p.contractHours * 60) });
+  doc.status = L.weekStatus(doc);
   markDirty(w, true);
   render();
   toast(online === true ? 'Timesheet submitted' : 'Timesheet submitted on this computer — it will be sent once you are back online', 'good');
@@ -422,12 +680,13 @@ async function submitWeek() {
 
 function recallWeek() {
   const doc = ensureWeek(ws);
-  doc.status = 'draft';
-  delete doc.submittedAt;
-  delete doc.contractMinutes;
+  if (doc.approvedThrough) doc.submittedThrough = doc.approvedThrough;
+  else { delete doc.submittedThrough; delete doc.submittedAt; delete doc.contractMinutes; }
+  doc.status = L.weekStatus(doc);
+  undoStack.length = redoStack.length = 0;
   markDirty(ws, true);
   render();
-  toast('Week recalled — you can edit it again');
+  toast('Days recalled — you can edit them again');
 }
 
 /* ---------- employee: timer ---------- */
@@ -451,11 +710,17 @@ function tick() {
   const t = local.timer, el = $('#tTime');
   if (t && el) el.textContent = elapsed(t);
   document.title = t ? `● ${elapsed(t).slice(0, -3)} · ${t.note} — Timesheet` : 'Timesheet';
+  if (L.today() !== lastDay) { // midnight: yesterday is closed
+    lastDay = L.today();
+    closeDays();
+    render();
+    checkLimits();
+  }
 }
 
 function openTimerPop(anchor) {
   const today = L.today(), doc = local.cache.weeks[L.mondayOf(today)];
-  if (doc && !['draft', 'rejected'].includes(doc.status)) return toast('This week is already submitted. Recall it to log more time.', 'warn');
+  if (L.dayLocked(doc, today)) return toast('Today is already submitted. Recall it to log more time.', 'warn');
   const { el, close } = popover(anchor, `
     <form class="timer-pop">
       <label for="tNote">What are you working on?</label>
@@ -476,13 +741,16 @@ function openTimerPop(anchor) {
 }
 
 function stopTimer() {
-  const t = local.timer, minutes = Math.min(1440, Math.round((Date.now() - t.start) / 60000));
+  const t = local.timer, w = L.mondayOf(t.date);
   local.timer = null;
   renderTimer();
   tick();
-  if (minutes < 1) { saveLocal(); return toast('Less than a minute — nothing recorded.'); }
   // shortcut: a session crossing midnight is booked entirely on the day it started; split it if that matters.
-  const w = L.mondayOf(t.date), entry = { id: crypto.randomUUID(), date: t.date, minutes, note: t.note };
+  const room = L.DAY_MAX - L.dayTotal(L.lines(profile(), w, local.cache.weeks[w], hol()), t.date);
+  const minutes = Math.min(room, Math.round((Date.now() - t.start) / 60000));
+  if (minutes < 1) { saveLocal(); return toast(room < 1 ? 'That day already has 24 h — nothing recorded.' : 'Less than a minute — nothing recorded.'); }
+  checkpoint(w);
+  const entry = { id: crypto.randomUUID(), date: t.date, minutes, note: t.note };
   ensureWeek(w).entries.push(entry);
   markDirty(w);
   ws = w;
@@ -490,6 +758,46 @@ function stopTimer() {
   document.querySelector(`tr[data-id="${entry.id}"]`)?.classList.add('flash');
   toast(`${fmtH(minutes)} added to ${day(t.date, { weekday: 'long' })}`, 'good');
 }
+
+/* ---------- employee: leave ---------- */
+
+function requestVacation(from, to) {
+  const notice = company().vacationNoticeDays ?? 14, earliest = L.addDays(L.today(), notice), b = balancesOf();
+  const { el, close } = modal(`
+    <h2>Request vacation</h2>
+    <p class="muted">Your employer approves or refuses it. Approved days are filled with vacation hours automatically. Requests need ${notice} days' notice: the first day can be ${longDate(earliest)} at the earliest.</p>
+    <form>
+      <div class="row2">
+        <label class="field"><span>First day</span><input id="vFrom" type="date" min="${earliest}" value="${from < earliest ? earliest : from}" required></label>
+        <label class="field"><span>Last day</span><input id="vTo" type="date" min="${earliest}" value="${to < earliest ? earliest : to}" required></label>
+      </div>
+      <label class="field"><span>Note for your employer (optional)</span><input id="vNote" maxlength="500" autocomplete="off"></label>
+      <p class="hint">Vacation left: <b>${fmtH(b.vacation)}</b> until ${longDate(b.resetOn)}. Holidays and days you don't work are not counted.</p>
+      <div class="err"></div>
+      <div class="modal-actions"><button type="button" class="btn" data-close>Cancel</button><button class="btn primary">Send request</button></div>
+    </form>`);
+  el.querySelector('form').onsubmit = async e => {
+    e.preventDefault();
+    const body = { from: el.querySelector('#vFrom').value, to: el.querySelector('#vTo').value, note: el.querySelector('#vNote').value };
+    const err = msg => (el.querySelector('.err').textContent = msg);
+    if (body.to < body.from) return err('The last day is before the first day.');
+    const r = await call('remote', 'POST', '/api/requests', body);
+    if (r.offline) return err(`You need to be connected to your employer to send a request. ${r.error}`);
+    if (r.status !== 201) return err(r.body?.error || `Server error ${r.status}`);
+    local.cache.requests = [...(local.cache.requests ?? []), r.body];
+    saveLocal();
+    close();
+    toast('Vacation request sent', 'good');
+  };
+}
+
+const requestRows = (list, cancel) => list.slice().sort((a, b) => b.createdAt.localeCompare(a.createdAt)).map(r => `
+  <div class="req" data-id="${esc(r.id)}">
+    <span class="req-range">${range(r.from, r.to)}${r.note ? `<small>${esc(r.note)}</small>` : ''}</span>
+    ${r.comment ? `<small class="muted">“${esc(r.comment)}”</small>` : ''}
+    <span class="status s-${REQ[r.status][0]}">${REQ[r.status][1]}</span>
+    ${cancel && r.status === 'pending' ? '<button class="btn link" data-act="cancelReq">Cancel</button>' : ''}
+  </div>`).join('') || '<div class="empty-sm">No vacation requests.</div>';
 
 /* ---------- employee: connection & settings ---------- */
 
@@ -567,26 +875,40 @@ async function updateClick(e, el) {
 }
 
 function openEmployeeSettings() {
-  const p = local.cache.employee;
+  const p = local.cache.employee, b = p && balancesOf();
   const st = !local.server ? ['off', 'Not connected'] : online === true ? ['good', `Connected to <code>${esc(local.server.url)}</code>`]
     : online === 'denied' ? ['bad', 'Connection code no longer valid'] : ['off', `Can't reach <code>${esc(local.server.url)}</code> right now`];
   const { el } = modal(`
     <h2>Settings</h2>
     <h3>Your contract</h3>
-    <dl class="kv"><dt>Name</dt><dd>${esc(p?.name ?? '—')}</dd><dt>Weekly hours</dt><dd>${p ? `${p.contractHours} h over ${p.workingDays || 5} days` : '—'}</dd><dt>Hours debt counted from</dt><dd>${p ? longDate(p.startWeek) : '—'}</dd></dl>
-    <p class="hint">Set by your employer.</p>
+    <dl class="kv"><dt>Name</dt><dd>${esc(p?.name ?? '—')}</dd><dt>Weekly hours</dt><dd>${p ? `${p.contractHours} h over ${p.workingDays || 5} days` : '—'}</dd>
+      <dt>Contract start</dt><dd>${p ? longDate(L.startOf(p)) : '—'}</dd>
+      <dt>Vacation / illness leave</dt><dd>${p ? `${p.vacationHours} h / ${p.illnessHours} h a year` : '—'}</dd>
+      ${b ? `<dt>Left until ${longDate(b.resetOn)}</dt><dd>${fmtH(b.vacation)} vacation · ${fmtH(b.illness)} illness leave${b.free ? ` · ${fmtH(b.free)} free hours` : ''}</dd>` : ''}</dl>
+    <p class="hint">Set by your employer. Right-click a day to fill it with illness leave or free hours, or to request vacation.</p>
+    <h3>Vacation requests</h3>
+    <div class="reqs">${p ? requestRows(local.cache.requests ?? [], true) : ''}</div>
     <h3>Connection</h3>
     <div class="status-line ${st[0]}"><span class="dot"></span><span>${st[1]}</span></div>
     <p class="hint">Everything you do is saved on this computer first and sent to your employer when connected.</p>
     ${themePicker()}
     ${updateBlock()}
-    <div class="modal-actions"><button class="btn link" data-act="role">Switch role…</button><span class="spacer"></span><button class="btn" data-act="code">Change connection code</button><button class="btn primary" data-close autofocus>Done</button></div>`);
-  el.onclick = e => {
+    <div class="modal-actions"><button class="btn link" data-act="role">Switch role…</button><span class="spacer"></span><button class="btn" data-act="code">Change connection code</button><button class="btn primary" data-close autofocus>Done</button></div>`, { wide: true });
+  el.onclick = async e => {
     pickTheme(e);
     updateClick(e, el);
     const act = e.target.closest('[data-act]')?.dataset.act;
     if (act === 'code') openConnect(false);
     if (act === 'role') switchRole();
+    if (act === 'cancelReq') {
+      const id = e.target.closest('[data-id]').dataset.id, r = await call('remote', 'DELETE', `/api/requests/${id}`);
+      if (r.offline) return toast('You need to be connected to cancel a request.', 'warn');
+      if (r.status !== 200) return toast(r.body?.error || `Server error ${r.status}`, 'bad');
+      local.cache.requests = local.cache.requests.filter(x => x.id !== id);
+      saveLocal();
+      el.querySelector('.reqs').innerHTML = requestRows(local.cache.requests, true);
+      toast('Request cancelled');
+    }
   };
 }
 
@@ -595,18 +917,48 @@ function openEmployeeSettings() {
 const pendingReviews = () => db.employees
   .flatMap(e => Object.entries(db.weeks[e.id] ?? {}).filter(([, d]) => d.status === 'submitted').map(([w]) => ({ e, w })))
   .sort((a, b) => a.w.localeCompare(b.w));
+const pendingRequests = () => db.requests.filter(r => r.status === 'pending').sort((a, b) => a.from.localeCompare(b.from));
 const connCode = e => `https://${db.address}:${db.settings.port}#${e.token}.${db.fingerprint}`;
+const empBalances = e => L.balances(e, db.weeks[e.id] ?? {}, db.grants.filter(g => g.employeeId === e.id));
+// Vacation hours a request would use: the contract share of each working day in range, holidays excluded.
+function requestHours(e, r) {
+  let n = 0;
+  for (let d = r.from; d <= r.to; d = L.addDays(d, 1)) if (L.isWorkingDay(e, d) && !db.holidays[d] && d >= L.startOf(e)) n++;
+  return n * L.dailyShare(e);
+}
 
 function openQueue(anchor) {
-  const items = pendingReviews();
-  const { el, close } = popover(anchor, `<div class="pop-title">Waiting for your approval</div>` + (items.map(({ e, w }) => `
-    <button class="qitem" data-e="${esc(e.id)}" data-w="${w}">
+  const items = pendingReviews(), reqs = pendingRequests();
+  const { el, close } = popover(anchor, `<div class="pop-title">Waiting for your approval</div>` + (items.map(({ e, w }) => {
+    const d = db.weeks[e.id][w];
+    return `<button class="qitem" data-e="${esc(e.id)}" data-w="${w}">
       <span class="avatar sm">${esc(initials(e.name))}</span>
-      <span class="qtext"><b>${esc(e.name)}</b><small>Week ${L.weekNumber(w)} · ${L.weekLabel(w)}</small></span>
-      <span class="qh">${fmtH(L.worked(db.weeks[e.id][w].entries))}</span>
-    </button>`).join('') || `<div class="empty-sm">${ico('check')} All caught up.</div>`));
-  el.onclick = ev => {
-    const b = ev.target.closest('.qitem');
+      <span class="qtext"><b>${esc(e.name)}</b><small>Week ${L.weekNumber(w)} · through ${day(d.submittedThrough, { weekday: 'short', month: 'short', day: 'numeric' })}</small></span>
+      <span class="qh">${fmtH(L.worked(L.lines(e, w, d, db.holidays).filter(x => x.date <= d.submittedThrough && x.date > (d.approvedThrough || ''))))}</span>
+    </button>`;
+  }).join('') || `<div class="empty-sm">${ico('check')} No timesheets waiting.</div>`) +
+    (reqs.length ? `<div class="pop-title">Vacation requests</div>` + reqs.map(r => {
+      const e = db.employees.find(x => x.id === r.employeeId), b = empBalances(e), need = requestHours(e, r);
+      return `<div class="qitem rq" data-r="${esc(r.id)}">
+        <span class="avatar sm">${esc(initials(e.name))}</span>
+        <span class="qtext"><b>${esc(e.name)}</b><small>${range(r.from, r.to)} · ${fmtH(need)} of ${fmtH(b.vacation)} left${r.note ? ` · ${esc(r.note)}` : ''}</small></span>
+        <button class="btn sm" data-act="refuse">Refuse</button><button class="btn sm good" data-act="grant">Approve</button>
+      </div>`;
+    }).join('') : ''), { wide: true });
+  el.onclick = async ev => {
+    const act = ev.target.closest('[data-act]')?.dataset.act, rq = ev.target.closest('[data-r]')?.dataset.r;
+    if (rq && act) {
+      close();
+      let comment = '';
+      if (act === 'refuse') {
+        comment = await promptModal('Refuse this vacation request?', 'Reason (optional, the employee sees it)', 'Refuse');
+        if (comment === null) return;
+      }
+      const r = await call('db:reviewRequest', rq, act === 'grant' ? 'approved' : 'refused', comment);
+      await reloadDb();
+      return r.error ? toast(r.error, 'bad') : toast(act === 'grant' ? `Approved · ${fmtH(r.filled)} of vacation added to the timesheet` : 'Request refused', 'good');
+    }
+    const b = ev.target.closest('.qitem[data-w]');
     if (!b) return;
     empId = b.dataset.e;
     ws = b.dataset.w;
@@ -616,10 +968,11 @@ function openQueue(anchor) {
 }
 
 async function review(status) {
-  const w = ws, id = empId;
+  const w = ws, id = empId, doc = weekDoc();
   let comment = '';
   if (status === 'rejected') {
-    comment = await promptModal(`Return week ${L.weekNumber(w)} to ${profile().name}?`, 'What should be fixed? (optional)', 'Return week');
+    const what = doc.status === 'submitted' ? `the submitted days of week ${L.weekNumber(w)}` : `the approved days of week ${L.weekNumber(w)}`;
+    comment = await promptModal(`Return ${what} to ${profile().name}?`, 'What should be fixed? (optional)', 'Return');
     if (comment === null) return;
   }
   const r = await call('db:review', id, w, status, comment);
@@ -629,28 +982,35 @@ async function review(status) {
 }
 
 function openEmployees() {
+  const c = db.settings;
   const { el } = modal(`
     <h2>Employees</h2>
     <p class="muted">Each employee connects with their own code. Send it privately — anyone holding it can log hours as that person.</p>
-    <div class="people">${db.employees.map(e => `
-      <div class="person" data-id="${esc(e.id)}">
+    <div class="people">${db.employees.map(e => {
+      const b = empBalances(e), lim = L.limitLevel(L.debt(e, db.weeks[e.id] ?? {}, db.holidays), e, c);
+      return `<div class="person" data-id="${esc(e.id)}">
         <span class="avatar">${esc(initials(e.name))}</span>
-        <span class="pinfo"><b>${esc(e.name)}</b><small>${e.contractHours} h / week over ${e.workingDays || 5} days · hours debt from ${longDate(e.startWeek)}</small></span>
+        <span class="pinfo"><b>${esc(e.name)}${lim ? ` <span class="kind k-${lim === 'hard' ? 'bad' : 'warn'}">${lim === 'hard' ? 'Hard debt limit' : 'Debt warning'}</span>` : ''}</b>
+          <small>${e.contractHours} h / week over ${e.workingDays || 5} days · since ${longDate(L.startOf(e))}</small>
+          <small>Left: ${fmtH(b.vacation)} vacation · ${fmtH(b.illness)} illness${b.free ? ` · ${fmtH(b.free)} free` : ''}</small></span>
         <button class="btn sm" data-act="copy">${ico('copy')} Copy code</button>
         <button class="btn sm" data-act="edit">Edit</button>
-      </div>`).join('') || '<div class="empty-sm">No employees yet.</div>'}
+      </div>`;
+    }).join('') || '<div class="empty-sm">No employees yet.</div>'}
     </div>
-    <div class="modal-actions"><button class="btn" data-close>Close</button><button class="btn primary" data-act="add" autofocus>${ico('plus')} Add employee</button></div>`, { wide: true });
+    <div class="modal-actions"><button class="btn" data-close>Close</button>${db.employees.length ? '<button class="btn" data-act="give">Give hours…</button>' : ''}<button class="btn primary" data-act="add" autofocus>${ico('plus')} Add employee</button></div>`, { wide: true });
   el.onclick = e => {
     const act = e.target.closest('[data-act]')?.dataset.act;
     const emp = db.employees.find(x => x.id === e.target.closest('[data-id]')?.dataset.id);
     if (act === 'copy') { call('copy', connCode(emp)); toast(`Connection code for ${emp.name} copied`, 'good'); }
     if (act === 'edit') editEmployee(emp);
     if (act === 'add') editEmployee();
+    if (act === 'give') openGiveHours();
   };
 }
 
 function editEmployee(emp) {
+  const grants = emp ? db.grants.filter(g => g.employeeId === emp.id) : [], reqs = emp ? db.requests.filter(r => r.employeeId === emp.id) : [];
   const { el } = modal(`
     <h2>${emp ? 'Edit employee' : 'Add employee'}</h2>
     <form>
@@ -659,15 +1019,24 @@ function editEmployee(emp) {
         <label class="field"><span>Contract hours per week</span><input id="fHours" type="number" min="0.25" max="168" step="0.25" value="${emp?.contractHours ?? 40}" required></label>
         <label class="field"><span>Working days per week</span><input id="fDays" type="number" min="1" max="7" step="1" value="${emp?.workingDays ?? 5}" required></label>
       </div>
-      <label class="field"><span>Count hours debt from</span><input id="fStart" type="date" value="${emp?.startWeek ?? L.mondayOf(L.today())}" required></label>
-      <p class="hint">The weekly hours are spread evenly over the working days, from Monday (5 days = Monday to Friday); the employee sees whether they are ahead or behind that schedule during the week. Hours debt starts on the Monday of the chosen week. Changing the contract doesn't alter weeks already submitted.</p>
+      <label class="field"><span>Contract start</span><input id="fStart" type="date" value="${emp ? L.startOf(emp) : L.today()}" required></label>
+      <div class="row2">
+        <label class="field"><span>Vacation hours per year</span><input id="fVac" type="number" min="0" max="2000" step="0.25" value="${emp?.vacationHours ?? 0}"></label>
+        <label class="field"><span>Illness leave hours per year</span><input id="fIll" type="number" min="0" max="2000" step="0.25" value="${emp?.illnessHours ?? 0}"></label>
+      </div>
+      <label class="check"><input type="checkbox" id="fLimits"${emp?.debtLimits === false ? '' : ' checked'}> Apply the company's hours debt limits</label>
+      <p class="hint">The weekly hours are spread evenly over the working days, from Monday (5 days = Monday to Friday). Days before the contract start never count. Vacation and illness hours reset every year on the contract's anniversary. Changing the contract doesn't alter weeks already submitted.</p>
+      ${emp ? `<h3>Hours given</h3><div class="grants">${grants.map(g => `<div class="req" data-g="${esc(g.id)}"><span class="req-range">${fmtH(g.minutes)} ${L.KIND_LABEL[g.bucket].toLowerCase()}<small>given ${longDate(g.date)}${g.expires ? ` · expires ${longDate(g.expires)}` : ''}${g.note ? ` · ${esc(g.note)}` : ''}</small></span><button type="button" class="btn link danger" data-act="delGrant">Remove</button></div>`).join('') || '<div class="empty-sm">None.</div>'}</div>
+        <h3>Vacation requests</h3><div class="reqs">${requestRows(reqs, false)}</div>` : ''}
       ${emp ? '<div class="danger-zone"><button type="button" class="btn link" data-act="regen">New connection code…</button><button type="button" class="btn link danger" data-act="del">Delete employee…</button></div>' : ''}
       <div class="err"></div>
       <div class="modal-actions"><button type="button" class="btn" data-act="back">Cancel</button><button class="btn primary">${emp ? 'Save' : 'Add employee'}</button></div>
-    </form>`);
+    </form>`, { wide: true });
+  const v = id => el.querySelector(id).value;
   el.querySelector('form').onsubmit = async e => {
     e.preventDefault();
-    const r = await call('db:saveEmployee', { id: emp?.id, name: el.querySelector('#fName').value, contractHours: Number(el.querySelector('#fHours').value), workingDays: Number(el.querySelector('#fDays').value), startWeek: el.querySelector('#fStart').value });
+    const r = await call('db:saveEmployee', { id: emp?.id, name: v('#fName'), contractHours: Number(v('#fHours')), workingDays: Number(v('#fDays')), startDate: v('#fStart'),
+      vacationHours: Number(v('#fVac')), illnessHours: Number(v('#fIll')), debtLimits: el.querySelector('#fLimits').checked });
     if (r.error) return (el.querySelector('.err').textContent = r.error);
     await reloadDb();
     empId = r.id;
@@ -678,6 +1047,11 @@ function editEmployee(emp) {
   el.onclick = async e => {
     const act = e.target.closest('[data-act]')?.dataset.act;
     if (act === 'back') openEmployees();
+    if (act === 'delGrant') {
+      await call('db:deleteGrant', e.target.closest('[data-g]').dataset.g);
+      e.target.closest('[data-g]').remove();
+      await reloadDb();
+    }
     if (act === 'regen' && await confirmModal('Create a new connection code?', `<p>${esc(emp.name)}'s current code stops working immediately. You'll need to send them the new one.</p>`, 'Create new code')) {
       await call('db:regenerate', emp.id);
       await reloadDb();
@@ -685,12 +1059,42 @@ function editEmployee(emp) {
       toast('New code copied — the old one no longer works', 'good');
       openEmployees();
     }
-    if (act === 'del' && await confirmModal(`Delete ${esc(emp.name)}?`, '<p>This permanently removes the employee and <b>all their timesheets</b> from your database. Files already exported are kept.</p>', 'Delete', 'danger')) {
+    if (act === 'del' && await confirmModal(`Delete ${esc(emp.name)}?`, '<p>This permanently removes the employee and <b>all their timesheets, leave and requests</b> from your database. Files already exported are kept.</p>', 'Delete', 'danger')) {
       await call('db:deleteEmployee', emp.id);
       await reloadDb();
       toast(`${emp.name} deleted`);
       openEmployees();
     }
+  };
+}
+
+function openGiveHours() {
+  const { el } = modal(`
+    <h2>Give hours</h2>
+    <p class="muted">Adds hours to a leave bucket. Free hours are used like illness leave: the employee fills a day with them.</p>
+    <form>
+      <div class="checklist"><label class="check"><input type="checkbox" id="gAll"> <b>All employees</b></label>
+        ${db.employees.map(e => `<label class="check"><input type="checkbox" name="emp" value="${esc(e.id)}"${e.id === empId ? ' checked' : ''}> ${esc(e.name)}</label>`).join('')}</div>
+      <div class="row2">
+        <label class="field"><span>Bucket</span><select id="gBucket"><option value="free">Free hours</option><option value="vacation">Vacation</option><option value="illness">Illness leave</option></select></label>
+        <label class="field"><span>Hours</span><input id="gHours" type="number" min="0.25" max="2000" step="0.25" value="8" required></label>
+        <label class="field"><span>Expires (optional)</span><input id="gExp" type="date" min="${L.today()}"></label>
+        <label class="field"><span>Note (optional)</span><input id="gNote" maxlength="200" placeholder="e.g. Thanks for the launch weekend"></label>
+      </div>
+      <div class="err"></div>
+      <div class="modal-actions"><button type="button" class="btn" data-act="back">Cancel</button><button class="btn primary">Give hours</button></div>
+    </form>`, { wide: true });
+  const boxes = () => [...el.querySelectorAll('input[name=emp]')];
+  el.querySelector('#gAll').onchange = e => boxes().forEach(b => { b.checked = e.target.checked; });
+  el.onclick = e => { if (e.target.closest('[data-act=back]')) openEmployees(); };
+  el.querySelector('form').onsubmit = async e => {
+    e.preventDefault();
+    const r = await call('db:grant', { employeeIds: boxes().filter(b => b.checked).map(b => b.value), bucket: el.querySelector('#gBucket').value,
+      hours: Number(el.querySelector('#gHours').value), expires: el.querySelector('#gExp').value || null, note: el.querySelector('#gNote').value });
+    if (r.error) return (el.querySelector('.err').textContent = r.error);
+    await reloadDb();
+    toast(`Hours given to ${r.count} employee${r.count > 1 ? 's' : ''}`, 'good');
+    openEmployees();
   };
 }
 
@@ -713,11 +1117,15 @@ function openEmployerSettings() {
     </div>
     <label class="field" id="sHostRow"${mode === 'custom' ? '' : ' hidden'}><span>Custom address</span><input id="sHost" value="${esc(s.host)}" placeholder="e.g. office-pc.example.com or a VPN address"></label>
     <p class="hint">The computer name keeps working when this PC changes network (VPN on or off, another Wi-Fi). An adapter's address stops working when that address changes. For staff outside the office use a VPN (e.g. Tailscale) — don't open this port to the internet. Changing this or the port means sending new codes.</p>
+    <h3>Company rules</h3>
+    <div class="update-row"><button class="btn sm" data-act="company">Holidays, vacation notice and debt limits…</button></div>
     <h3>Approved timesheets</h3>
     <p class="hint">Each approved week is saved here as JSON and CSV, ready to import into payroll or your ERP.</p>
     <div class="pathrow"><input id="sExport" value="${esc(s.exportDir)}" readonly><button class="btn sm" data-act="browse">Browse…</button><button class="btn sm" data-act="open">Open</button></div>
     <h3>Database</h3>
     <div class="pathrow"><input value="${esc(db.dbFile)}" readonly><button class="btn sm" data-act="showDb">Show</button></div>
+    <div class="update-row" style="margin-top:8px"><button class="btn sm" data-act="export">Export backup…</button><button class="btn sm" data-act="import">Import backup…</button>
+      <span class="hint">Encrypted copy of everything, to restore it or move to another PC.</span></div>
     ${themePicker()}
     ${updateBlock()}
     <div class="err"></div>
@@ -731,6 +1139,9 @@ function openEmployerSettings() {
     if (act === 'open') call('openPath', el.querySelector('#sExport').value);
     if (act === 'showDb') call('showFile', db.dbFile);
     if (act === 'role') switchRole();
+    if (act === 'company') openCompany();
+    if (act === 'export') exportBackup();
+    if (act === 'import') importBackup();
     if (act === 'save') {
       const r = await call('db:settings', { adapter: el.querySelector('#sAdapter').value, host: el.querySelector('#sHost').value, port: Number(el.querySelector('#sPort').value), exportDir: el.querySelector('#sExport').value });
       if (r.error) return (el.querySelector('.err').textContent = r.error);
@@ -739,6 +1150,106 @@ function openEmployerSettings() {
       toast('Settings saved', 'good');
     }
   };
+}
+
+async function openCompany() {
+  const s = db.settings, h = structuredClone(s.holidays ?? { country: '', state: '', region: '', optional: [], given: [] });
+  const { el, close } = modal(`
+    <h2>Company rules</h2>
+    <h3>Holidays</h3>
+    <p class="hint">Holidays fill working days with the day's contract hours (employees can still add hours). Public holidays always count; tick the other ones your company gives.</p>
+    <div class="row3">
+      <label class="field"><span>Country</span><select id="cCountry"></select></label>
+      <label class="field"><span>State / province</span><select id="cState"></select></label>
+      <label class="field"><span>Region</span><select id="cRegion"></select></label>
+    </div>
+    <div class="checklist hol" id="cList"></div>
+    <h3>Given days</h3>
+    <p class="hint">One-time days off you give everyone, counted like holidays (shown as “Given day”).</p>
+    <div id="cGiven"></div>
+    <button type="button" class="btn sm" data-act="addGiven">${ico('plus')} Add a given day</button>
+    <h3>Vacation</h3>
+    <label class="field"><span>Notice needed for a vacation request (days)</span><input id="cNotice" type="number" min="0" max="365" value="${s.vacationNoticeDays ?? 14}"></label>
+    <h3>Hours debt limits</h3>
+    <div class="row2">
+      <label class="field"><span>Warning at (hours, empty = off)</span><input id="cSoft" type="number" min="0.25" step="0.25" value="${s.debtSoft ?? ''}"></label>
+      <label class="field"><span>Hard limit at (hours, empty = off)</span><input id="cHard" type="number" min="0.25" step="0.25" value="${s.debtHard ?? ''}"></label>
+    </div>
+    <p class="hint">Past a limit, you and the employee are both warned (a Windows notification for the hard limit). You can exempt an employee in their profile.</p>
+    <div class="err"></div>
+    <div class="modal-actions"><button class="btn" data-close>Cancel</button><button class="btn primary" data-act="save">Save</button></div>`, { wide: true });
+  const sel = (id, map, value, none) => {
+    el.querySelector(id).innerHTML = `<option value="">${none}</option>` + Object.entries(map).sort((a, b) => a[1].localeCompare(b[1]))
+      .map(([k, v]) => `<option value="${esc(k)}"${k === value ? ' selected' : ''}>${esc(v)}</option>`).join('');
+    el.querySelector(id).disabled = !Object.keys(map).length;
+  };
+  const load = async () => {
+    const o = await call('holidays:options', h.country, h.state, h.region);
+    sel('#cCountry', o.countries, h.country, 'No holidays');
+    sel('#cState', o.states, h.state, 'Whole country');
+    sel('#cRegion', o.regions, h.region, 'Whole state');
+    el.querySelector('#cList').innerHTML = o.list.map(x => `<label class="check"><input type="checkbox" value="${esc(x.rule)}"${x.type === 'public' ? ' checked disabled' : h.optional.includes(x.rule) ? ' checked' : ''}>
+      <span>${esc(x.name)} <small class="muted">${longDate(x.date)}${x.type === 'public' ? '' : ` · ${esc(x.type)}`}</small></span></label>`).join('') || (h.country ? '<div class="empty-sm">No holidays found.</div>' : '');
+  };
+  const givenRows = () => {
+    el.querySelector('#cGiven').innerHTML = h.given.map((g, i) => `<div class="row2 given" data-i="${i}"><input type="date" value="${esc(g.date)}" data-f="date"><div class="pathrow"><input value="${esc(g.name)}" placeholder="Name, e.g. Company anniversary" data-f="name" maxlength="100"><button type="button" class="btn sm" data-act="delGiven">Remove</button></div></div>`).join('');
+  };
+  const optional = () => [...el.querySelectorAll('#cList input:not([disabled])')].filter(b => b.checked).map(b => b.value);
+  el.addEventListener('change', async e => {
+    const id = e.target.id;
+    if (!['cCountry', 'cState', 'cRegion'].includes(id)) return;
+    h.optional = optional();
+    if (id === 'cCountry') Object.assign(h, { country: e.target.value, state: '', region: '' });
+    if (id === 'cState') Object.assign(h, { state: e.target.value, region: '' });
+    if (id === 'cRegion') h.region = e.target.value;
+    await load();
+  });
+  el.addEventListener('input', e => {
+    const row = e.target.closest('.given');
+    if (row) h.given[row.dataset.i][e.target.dataset.f] = e.target.value;
+  });
+  el.onclick = async e => {
+    const act = e.target.closest('[data-act]')?.dataset.act;
+    if (act === 'addGiven') { h.given.push({ date: L.today(), name: '' }); givenRows(); }
+    if (act === 'delGiven') { h.given.splice(Number(e.target.closest('.given').dataset.i), 1); givenRows(); }
+    if (act === 'save') {
+      h.optional = optional();
+      const r = await call('db:company', { holidays: h, vacationNoticeDays: Number(el.querySelector('#cNotice').value), debtSoft: el.querySelector('#cSoft').value, debtHard: el.querySelector('#cHard').value });
+      if (r.error) return (el.querySelector('.err').textContent = r.error);
+      await reloadDb();
+      close();
+      toast('Company rules saved', 'good');
+    }
+  };
+  givenRows();
+  await load();
+}
+
+async function exportBackup() {
+  const r = await call('db:export');
+  if (!r) return;
+  const { el } = modal(`
+    <h2>Backup saved</h2>
+    <p>${esc(r.file)}</p>
+    <label class="field"><span>Key to open this backup</span><div class="pathrow"><input class="keybox" value="${esc(r.key)}" readonly><button class="btn sm" data-act="copyKey">${ico('copy')} Copy</button></div></label>
+    <div class="banner bad">${ico('alert')}<div><b>Save this key now.</b> It is shown only once and is not stored anywhere: once you close this window it can't be shown again, and the backup can't be opened without it.</div></div>
+    <div class="modal-actions"><button class="btn primary" data-close>I saved the key</button></div>`, { locked: true });
+  el.onclick = e => { if (e.target.closest('[data-act=copyKey]')) { call('copy', r.key); toast('Key copied — paste it somewhere safe', 'good'); } };
+}
+
+async function importBackup() {
+  const file = await call('db:pickBackup');
+  if (!file) return;
+  const key = await promptModal('Import a backup', 'Key shown when the backup was made', 'Continue', '', 100);
+  if (!key) return;
+  const check = await call('db:import', file, key, false); // opens it without applying: wrong key or file stops here
+  if (check.error) return toast(check.error, 'bad', 8000);
+  if (!await confirmModal('Replace this database?', `<p>Backup made ${when(check.created)} with Timesheet ${esc(check.app)}: ${check.employees} employee${check.employees === 1 ? '' : 's'}.</p>
+    <p>Everything in this employer database is replaced by the backup: employees, timesheets, leave and settings. The current database file is kept next to it on disk, just in case.</p>`, 'Replace', 'danger')) return;
+  const r = await call('db:import', file, key, true);
+  if (r.error) return toast(r.error, 'bad', 8000);
+  await reloadDb();
+  toast(`Backup imported · ${r.employees} employee${r.employees === 1 ? '' : 's'}`, 'good');
 }
 
 /* ---------- role ---------- */
@@ -794,21 +1305,23 @@ function confirmModal(title, body, okLabel, kind = 'primary') {
   });
 }
 
-function promptModal(title, label, okLabel) {
+function promptModal(title, label, okLabel, value = '', max = 2000) {
   return new Promise(resolve => {
     const { el, close } = modal(`<h2>${esc(title)}</h2>
-      <label class="field"><span>${esc(label)}</span><textarea maxlength="2000" autofocus></textarea></label>
+      <label class="field"><span>${esc(label)}</span><textarea maxlength="${max}" autofocus>${esc(value)}</textarea></label>
       <div class="modal-actions"><button class="btn" data-close>Cancel</button><button class="btn primary" data-ok>${esc(okLabel)}</button></div>`, { onClose: () => resolve(null) });
     el.querySelector('[data-ok]').onclick = () => { resolve(el.querySelector('textarea').value.trim()); close(); };
   });
 }
 
-function popover(anchor, html) {
+// Anchored under an element, or at a point (context menus).
+function popover(anchor, html, { wide = false, at = null } = {}) {
   const p = $('#pop');
   p.innerHTML = html;
+  p.className = `pop${wide ? ' wide' : ''}${at ? ' menu-pop' : ''}`;
   p.hidden = false;
-  const r = anchor.getBoundingClientRect();
-  p.style.top = `${r.bottom + 8}px`;
+  const r = anchor ? anchor.getBoundingClientRect() : { bottom: at.y - 8, right: at.x + p.offsetWidth };
+  p.style.top = `${Math.max(8, Math.min(r.bottom + 8, innerHeight - p.offsetHeight - 8))}px`;
   p.style.left = `${Math.max(8, Math.min(r.right - p.offsetWidth, innerWidth - p.offsetWidth - 8))}px`;
   const outside = e => { if (!p.contains(e.target)) close(); };
   const close = () => { p.hidden = true; removeEventListener('mousedown', outside, true); };
@@ -817,11 +1330,29 @@ function popover(anchor, html) {
   return { el: p, close };
 }
 
-function toast(msg, kind = '') {
+// items: [label, action, hint?, disabled?] or '-' for a separator.
+function contextMenu(x, y, items) {
+  const { el, close } = popover(null, `<div class="menu">${items.map((it, i) => (it === '-' ? '<hr>'
+    : `<button class="mi" data-i="${i}"${it[3] ? ' disabled' : ''}><span>${esc(it[0])}</span>${it[2] ? `<small>${esc(it[2])}</small>` : ''}</button>`)).join('')}</div>`, { at: { x, y } });
+  el.onclick = e => {
+    const b = e.target.closest('.mi');
+    if (!b) return;
+    close();
+    items[b.dataset.i][1]();
+  };
+  el.onkeydown = e => {
+    const all = [...el.querySelectorAll('.mi:not([disabled])')], i = all.indexOf(document.activeElement);
+    if (e.key === 'Escape') close();
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); all[(i + (e.key === 'ArrowDown' ? 1 : -1) + all.length) % all.length]?.focus(); }
+  };
+  el.querySelector('.mi:not([disabled])')?.focus();
+}
+
+function toast(msg, kind = '', ms = 3500) {
   const t = document.createElement('div');
   t.className = `toast ${kind}`;
   t.textContent = msg;
   $('#toasts').append(t);
-  setTimeout(() => t.classList.add('out'), 3500);
-  setTimeout(() => t.remove(), 3900);
+  setTimeout(() => t.classList.add('out'), ms);
+  setTimeout(() => t.remove(), ms + 400);
 }

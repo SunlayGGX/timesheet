@@ -2,7 +2,8 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const https = require('node:https');
 const crypto = require('node:crypto');
-const { createServer, review, publicAddress, makeCertificate, certFingerprint, employerRequest, unreachable } = require('../server');
+const { createServer, review, reviewRequest, publicAddress, makeCertificate, certFingerprint, employerRequest, unreachable } = require('../server');
+const L = require('../src/logic');
 
 const cert = makeCertificate();
 const pin = certFingerprint(cert.cert);
@@ -18,15 +19,20 @@ const json = async res => {
   return { status: res.statusCode, body: JSON.parse(s) };
 };
 
-test('pull on connect, push on change, submit/recall/lock, employer review', async t => {
-  const db = { data: { employees: [{ id: 'e1', name: 'Ana', contractHours: 40, startWeek: '2026-12-07', token: 'secret-token' }], weeks: {} }, save() {} };
-  const server = createServer(db, cert);
+test('pull, push, day-by-day submission, merge rules, employer review', async t => {
+  const db = { data: {
+    employees: [{ id: 'e1', name: 'Ana', contractHours: 40, startDate: '2026-11-02', illnessHours: 8, vacationHours: 80, token: 'secret-token' }],
+    weeks: {}, grants: [], requests: [], settings: { vacationNoticeDays: 10 },
+  }, save() {} };
+  const hol = { '2026-12-11': { name: 'Test holiday', kind: 'holiday' } };
+  const server = createServer(db, cert, { holidays: () => hol });
   t.after(() => { server.close(); server.closeAllConnections(); });
   const url = await listen(server);
   const creds = (token = 'secret-token') => ({ url, token, fingerprint: pin });
   const req = (method, path, body, token) => employerRequest(creds(token), method, path, { body }).then(json);
   const put = (body, week = '2026-12-07') => req('PUT', `/api/weeks/${week}`, body);
-  const entries = [{ id: 'a', date: '2026-12-07', minutes: 480, note: 'Design review' }];
+  const mon = { id: 'a', date: '2026-12-07', minutes: 480, note: 'Design review' };
+  const tue = { id: 'b', date: '2026-12-08', minutes: 450, note: 'Build' };
 
   // live connection: first message is the full pull
   const events = await employerRequest(creds(), 'GET', '/api/events');
@@ -39,29 +45,63 @@ test('pull on connect, push on change, submit/recall/lock, employer review', asy
     buffer = buffer.slice(buffer.indexOf('\n\n') + 2);
     return JSON.parse(message.slice(message.indexOf('data: ') + 6));
   };
-  assert.equal((await nextPush()).employee.name, 'Ana');
+  const first = await nextPush();
+  assert.equal(first.employee.startDate, '2026-11-02');
+  assert.deepEqual(first.holidays, hol);
+  assert.equal(first.company.vacationNoticeDays, 10);
 
   assert.equal((await req('GET', '/api/me', undefined, 'wrong')).status, 401);
-  assert.equal((await put({ entries }, '2026-12-08')).status, 404); // not a Monday
+  assert.equal((await put({ entries: [mon] }, '2026-12-08')).status, 404); // not a Monday
   assert.equal((await put({ entries: 'nope' })).status, 400);
-  assert.equal((await put({ entries })).body.status, 'draft');
+  assert.equal((await put({ entries: [mon] })).body.week.status, 'draft');
   assert.equal((await nextPush()).weeks['2026-12-07'].entries[0].note, 'Design review'); // pushed after the change
 
-  const sub = await put({ entries, submit: true });
-  assert.equal(sub.body.status, 'submitted');
-  assert.equal(sub.body.contractMinutes, 2400);
-  assert.equal((await put({ entries, submit: false })).body.status, 'draft'); // recall
-  assert.throws(() => review(db, 'e1', '2026-12-07', 'approved')); // nothing to approve after recall
+  // submit Monday and Tuesday, recall, submit again
+  const sub = (await put({ entries: [mon, tue], submittedThrough: '2026-12-08' })).body.week;
+  assert.equal(sub.status, 'submitted');
+  assert.equal(sub.contractMinutes, 2400);
+  assert.equal((await put({ entries: [mon, tue], submittedThrough: null })).body.week.status, 'draft'); // recall
+  assert.throws(() => review(db, 'e1', '2026-12-07', 'approved')); // nothing waiting after the recall
+  await put({ entries: [mon, tue], submittedThrough: '2026-12-08' });
+  assert.equal(review(db, 'e1', '2026-12-07', 'approved').approvedThrough, '2026-12-08');
 
-  await put({ entries, submit: true });
-  assert.equal(review(db, 'e1', '2026-12-07', 'approved').status, 'approved');
-  const locked = await put({ entries: [], submit: false });
-  assert.equal(locked.status, 409); // approved weeks stay locked; the employer's copy comes back
-  assert.equal(locked.body.week.entries.length, 1);
+  // approved days keep the employer's copy; later days stay open and can be submitted next
+  const wed = { id: 'c', date: '2026-12-09', minutes: 420, note: 'Tests' };
+  const r1 = (await put({ entries: [{ ...mon, minutes: 60 }, tue, wed], submittedThrough: '2026-12-09' })).body;
+  assert.equal(r1.ignored, true);
+  assert.equal(r1.week.entries.find(e => e.id === 'a').minutes, 480);
+  assert.equal(r1.week.status, 'submitted');
+  assert.equal((await put({ entries: [mon, tue, wed], submittedThrough: null })).body.week.submittedThrough, '2026-12-08'); // a recall keeps the approved days
+  await put({ entries: [mon, tue, wed], submittedThrough: '2026-12-09' });
+  const back = review(db, 'e1', '2026-12-07', 'rejected', 'Wednesday is too short');
+  assert.deepEqual([back.status, back.submittedThrough, back.approvedThrough], ['rejected', '2026-12-08', '2026-12-08']);
 
-  assert.equal(review(db, 'e1', '2026-12-07', 'rejected', 'Missing Friday').comment, 'Missing Friday');
-  assert.equal((await put({ entries })).body.status, 'rejected'); // returned weeks are editable
-  assert.equal((await put({ entries, submit: true })).body.status, 'submitted');
+  // 24 h a day, holidays included; leave can't go below zero
+  assert.match((await put({ entries: [mon, tue, { ...wed, date: '2026-12-11', minutes: 1000 }] })).body.error, /More than 24 h on 2026-12-11/);
+  const sick = { id: 'd', date: '2026-12-10', minutes: 9 * 60, note: '', kind: 'illness' };
+  assert.match((await put({ entries: [mon, tue, sick] })).body.error, /Not enough illness leave/);
+  assert.equal((await put({ entries: [mon, tue, { ...sick, minutes: 480 }] })).status, 200);
+
+  // goals: each side edits its own part
+  db.data.weeks.e1['2026-12-07'].goals = { week: { employer: 'Ship v2', employee: '' }, days: { '2026-12-10': { employer: 'Demo', employee: '' } } };
+  const goals = { week: { employer: 'hacked', employee: 'Finish tests' }, days: { '2026-12-10': { employer: 'x', employee: 'Rehearse' } } };
+  const g = (await put({ entries: [mon, tue], goals })).body.week.goals;
+  assert.deepEqual(g, { week: { employer: 'Ship v2', employee: 'Finish tests' }, days: { '2026-12-10': { employer: 'Demo', employee: 'Rehearse' } } });
+
+  // vacation: notice period, cancel, approval fills working days (not the weekend, not holidays) and the employee can't remove it
+  const soon = L.addDays(L.today(), 3), later = L.mondayOf(L.addDays(L.today(), 40));
+  assert.match((await req('POST', '/api/requests', { from: soon, to: soon })).body.error, /10 days ahead/);
+  const cancel = await req('POST', '/api/requests', { from: later, to: later });
+  assert.equal(cancel.status, 201);
+  assert.equal((await req('DELETE', `/api/requests/${cancel.body.id}`)).status, 200);
+  const ask = (await req('POST', '/api/requests', { from: later, to: L.addDays(later, 6), note: 'Trip' })).body;
+  hol[L.addDays(later, 2)] = { name: 'Mid-week holiday', kind: 'holiday' };
+  const done = reviewRequest(db, ask.id, 'approved', '', hol);
+  assert.equal(done.filled, 4 * 480); // Mon, Tue, Thu, Fri
+  assert.equal((await req('DELETE', `/api/requests/${ask.id}`)).status, 409); // answered: can't cancel
+  const vac = await put({ entries: [] }, later);
+  assert.equal(vac.body.week.entries.filter(e => e.kind === 'vacation').length, 4);
+  assert.equal(L.balances(db.data.employees[0], db.data.weeks.e1, []).vacation <= 80 * 60, true);
 
   db.data.employees[0].token = 'new-token'; // employer issues a new code: the old stream is closed
   server.broadcast();

@@ -4,7 +4,9 @@ const fs = require('node:fs');
 const os = require('node:os');
 const crypto = require('node:crypto');
 const L = require('./src/logic');
-const { createServer, review, adapters, publicAddress, makeCertificate, certFingerprint, employerRequest, unreachable } = require('./server');
+const Holidays = require('date-holidays');
+const { createServer, review, reviewRequest, adapters, publicAddress, makeCertificate, certFingerprint, employerRequest, unreachable } = require('./server');
+const { exportBackup, readBackup } = require('./backup');
 // A computer name often resolves to an IPv6 link-local address first, which Node can't use (it drops the zone): try IPv4 first.
 require('node:dns').setDefaultResultOrder('ipv4first');
 
@@ -48,12 +50,53 @@ function serverCert() {
   return identity;
 }
 
+// Company calendar, date -> { name, kind }: the country's public holidays, the optional ones the employer ticked, and
+// the employer's given days. Covers the earliest contract start to next year, so past weeks never change.
+let holidayCache = {};
+function holidays() {
+  const h = db.data.settings.holidays ?? {}, year = new Date().getFullYear();
+  const first = Math.min(year - 1, ...db.data.employees.map(e => Number(L.startOf(e).slice(0, 4))));
+  const key = JSON.stringify([h, first, year]);
+  if (holidayCache.key !== key) {
+    const map = {};
+    if (h.country) {
+      const hd = new Holidays(h.country, h.state || undefined, h.region || undefined);
+      for (let y = first; y <= year + 1; y++) {
+        for (const x of hd.getHolidays(y, 'en')) {
+          if (x.type === 'public' || (h.optional ?? []).includes(x.rule)) map[x.date.slice(0, 10)] ??= { name: x.name, kind: 'holiday' };
+        }
+      }
+    }
+    for (const g of h.given ?? []) map[g.date] = { name: g.name, kind: 'given' };
+    holidayCache = { key, map };
+  }
+  return holidayCache.map;
+}
+
+// Databases from 0.0.x: whole-week statuses, contract start on a Monday, no leave or company settings.
+function migrate(data) {
+  data.grants ??= [];
+  data.requests ??= [];
+  data.settings.holidays ??= { country: '', state: '', region: '', optional: [], given: [] };
+  data.settings.vacationNoticeDays ??= 14;
+  data.settings.debtSoft ??= null;
+  data.settings.debtHard ??= null;
+  for (const e of data.employees) {
+    e.startDate ??= e.startWeek;
+    delete e.startWeek;
+    e.vacationHours ??= 0;
+    e.illnessHours ??= 0;
+  }
+  for (const weeks of Object.values(data.weeks)) for (const [ws, doc] of Object.entries(weeks)) L.normalizeWeek(doc, ws);
+  return data;
+}
+
 function startServer() {
   if (!fs.existsSync(db.file)) db.save();
   server?.close();
   server?.closeAllConnections();
   serverError = null;
-  server = createServer(db, serverCert(), notify);
+  server = createServer(db, serverCert(), { onChange: notify, holidays });
   server.on('error', e => {
     serverError = e.code === 'EADDRINUSE' ? `Port ${db.data.settings.port} is already used by another program.` : e.message;
     notify();
@@ -65,8 +108,8 @@ function exportWeek(emp, ws, doc) {
   const dir = db.data.settings.exportDir;
   fs.mkdirSync(dir, { recursive: true });
   const base = path.join(dir, `${L.slug(emp.name)}_${L.isoWeek(ws)}`);
-  fs.writeFileSync(`${base}.json`, JSON.stringify(L.exportJSON(emp, ws, doc), null, 2));
-  fs.writeFileSync(`${base}.csv`, L.toCSV(emp, ws, doc));
+  fs.writeFileSync(`${base}.json`, JSON.stringify(L.exportJSON(emp, ws, doc, holidays()), null, 2));
+  fs.writeFileSync(`${base}.csv`, L.toCSV(emp, ws, doc, holidays()));
   return dir;
 }
 
@@ -173,14 +216,17 @@ handle('remote', async (method, route, body, creds = local.data.server) => {
 handle('db:get', () => ({
   ...db.data, serverError, dbFile: db.file, hostname: os.hostname(), adapters: adapters(os.networkInterfaces()),
   address: publicAddress(db.data.settings, os.networkInterfaces(), os.hostname()), fingerprint: serverCert().fingerprint,
+  holidays: holidays(),
 }));
 handle('db:saveEmployee', e => {
   const name = String(e.name ?? '').trim().slice(0, 100), contractHours = Number(e.contractHours), workingDays = Number(e.workingDays);
+  const vacationHours = Number(e.vacationHours || 0), illnessHours = Number(e.illnessHours || 0);
   if (!name) return { error: 'Enter a name.' };
   if (!(contractHours > 0 && contractHours <= 168)) return { error: 'Weekly hours must be between 0 and 168.' };
   if (!(Number.isInteger(workingDays) && workingDays >= 1 && workingDays <= 7)) return { error: 'Working days must be a whole number from 1 to 7.' };
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(e.startWeek)) return { error: 'Pick a start date.' };
-  const fields = { name, contractHours, workingDays, startWeek: L.mondayOf(e.startWeek) };
+  if (!L.isDate(e.startDate)) return { error: 'Pick the contract start date.' };
+  if (!(vacationHours >= 0 && vacationHours <= 2000 && illnessHours >= 0 && illnessHours <= 2000)) return { error: 'Vacation and illness hours must be between 0 and 2000 a year.' };
+  const fields = { name, contractHours, workingDays, startDate: e.startDate, vacationHours, illnessHours, debtLimits: e.debtLimits !== false };
   let emp = db.data.employees.find(x => x.id === e.id);
   if (emp) Object.assign(emp, fields);
   else db.data.employees.push(emp = { id: crypto.randomUUID(), token: newToken(), ...fields });
@@ -197,6 +243,8 @@ handle('db:regenerate', id => {
 handle('db:deleteEmployee', id => {
   db.data.employees = db.data.employees.filter(x => x.id !== id);
   delete db.data.weeks[id];
+  db.data.grants = db.data.grants.filter(g => g.employeeId !== id);
+  db.data.requests = db.data.requests.filter(r => r.employeeId !== id);
   db.save();
   pushToEmployees();
 });
@@ -219,6 +267,105 @@ handle('db:settings', s => {
   if (restart) startServer();
   return {};
 });
+// Company rules: holiday calendar, vacation notice, hours debt limits (hours; empty = off).
+handle('db:company', c => {
+  const notice = Number(c.vacationNoticeDays), limit = v => (v === '' || v == null ? null : Number(v));
+  const debtSoft = limit(c.debtSoft), debtHard = limit(c.debtHard);
+  if (!(Number.isInteger(notice) && notice >= 0 && notice <= 365)) return { error: 'Vacation notice must be 0 to 365 days.' };
+  if ([debtSoft, debtHard].some(v => v !== null && !(v > 0 && v <= 10000))) return { error: 'Debt limits are hours above 0, or empty to turn them off.' };
+  if (debtSoft !== null && debtHard !== null && debtSoft >= debtHard) return { error: 'The soft limit must be lower than the hard limit.' };
+  const h = c.holidays ?? {}, given = (h.given ?? []).filter(g => L.isDate(g.date) && String(g.name ?? '').trim());
+  if (given.length !== (h.given ?? []).length) return { error: 'Each given day needs a date and a name.' };
+  Object.assign(db.data.settings, {
+    vacationNoticeDays: notice, debtSoft, debtHard,
+    holidays: {
+      country: String(h.country ?? ''), state: String(h.state ?? ''), region: String(h.region ?? ''),
+      optional: (h.optional ?? []).map(String), given: given.map(g => ({ date: g.date, name: String(g.name).trim().slice(0, 100) })),
+    },
+  });
+  db.save();
+  pushToEmployees();
+  return {};
+});
+// Choices for the calendar pickers, and the year's holidays of the chosen place (public ones are always counted).
+handle('holidays:options', (country, state, region) => {
+  const hd = new Holidays();
+  const out = { countries: hd.getCountries('en') ?? {}, states: country ? hd.getStates(country, 'en') ?? {} : {}, regions: country && state ? hd.getRegions(country, state, 'en') ?? {} : {}, list: [] };
+  if (country) {
+    const place = new Holidays(country, state || undefined, region || undefined);
+    const year = new Date().getFullYear(), seen = new Set();
+    for (const x of [...place.getHolidays(year, 'en'), ...place.getHolidays(year + 1, 'en')]) {
+      if (seen.has(x.rule)) continue;
+      seen.add(x.rule);
+      out.list.push({ rule: x.rule, name: x.name, date: x.date.slice(0, 10), type: x.type });
+    }
+  }
+  return out;
+});
+// Hours given to one or more employees, in a leave bucket, optionally until a date.
+handle('db:grant', g => {
+  const minutes = Math.round(Number(g.hours) * 60), ids = (g.employeeIds ?? []).filter(id => db.data.employees.some(e => e.id === id));
+  if (!ids.length) return { error: 'Pick at least one employee.' };
+  if (!L.BUCKETS.includes(g.bucket)) return { error: 'Pick where the hours go.' };
+  if (!(minutes > 0 && minutes <= 2000 * 60)) return { error: 'Hours must be above 0.' };
+  if (g.expires && !L.isDate(g.expires)) return { error: 'Pick a valid expiry date, or leave it empty.' };
+  for (const employeeId of ids) {
+    db.data.grants.push({ id: crypto.randomUUID(), employeeId, bucket: g.bucket, minutes, date: L.today(), expires: g.expires || null, note: String(g.note ?? '').slice(0, 200) });
+  }
+  db.save();
+  pushToEmployees();
+  return { count: ids.length };
+});
+handle('db:deleteGrant', id => {
+  db.data.grants = db.data.grants.filter(g => g.id !== id);
+  db.save();
+  pushToEmployees();
+});
+handle('db:reviewRequest', (id, status, comment) => {
+  let r;
+  try { r = reviewRequest(db, id, status, comment, holidays()); } catch (e) { return { error: e.message }; }
+  pushToEmployees();
+  return { filled: r.filled };
+});
+// The employer's part of a week goal (date null) or a day goal.
+handle('db:goal', (empId, ws, date, text) => {
+  if (!L.isWeekStart(ws) || (date && !L.weekDays(ws).includes(date))) return { error: 'Invalid day' };
+  const doc = L.normalizeWeek((db.data.weeks[empId] ??= {})[ws] ??= { entries: [] }, ws);
+  doc.goals ??= { week: { employer: '', employee: '' }, days: {} };
+  const slot = date ? (doc.goals.days[date] ??= { employer: '', employee: '' }) : doc.goals.week;
+  slot.employer = String(text ?? '').slice(0, 500);
+  db.save();
+  pushToEmployees();
+  return {};
+});
+
+// Encrypted backup of the whole employer database (and the server certificate, so connection codes keep working).
+// The key exists only in the export dialog.
+handle('db:export', async () => {
+  const { filePath } = await dialog.showSaveDialog(win, { defaultPath: `timesheet-backup-${L.today()}.tsdb`, filters: [{ name: 'Timesheet backup', extensions: ['tsdb'] }] });
+  if (!filePath) return null;
+  const { bytes, key } = exportBackup({ db: db.data, tls: { key: serverCert().key, cert: serverCert().cert } }, app.getVersion());
+  fs.writeFileSync(filePath, bytes);
+  return { key, file: filePath };
+});
+handle('db:pickBackup', async () => (await dialog.showOpenDialog(win, { defaultPath: app.getPath('documents'), filters: [{ name: 'Timesheet backup', extensions: ['tsdb'] }], properties: ['openFile'] })).filePaths[0] ?? null);
+handle('db:import', (file, key, apply) => {
+  let backup;
+  try { backup = readBackup(fs.readFileSync(file), key, app.getVersion()); } catch (e) { return { error: e.message }; }
+  if (!apply) return { employees: backup.db.employees.length, app: backup.meta.app, created: backup.meta.created };
+  if (fs.existsSync(db.file)) fs.copyFileSync(db.file, `${db.file}.before-import-${Date.now()}`); // the replaced database stays on disk
+  db.data = migrate(backup.db);
+  db.save();
+  if (backup.tls) {
+    const c = store('certificate.json', null);
+    c.data = backup.tls;
+    c.save();
+    identity = null;
+  }
+  holidayCache = {};
+  startServer();
+  return { employees: db.data.employees.length };
+});
 
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
@@ -235,6 +382,7 @@ else {
       employees: [], weeks: {},
       settings: { port: 4780, host: '', exportDir: path.join(app.getPath('documents'), 'Timesheets') },
     });
+    migrate(db.data);
     nativeTheme.themeSource = local.data.theme || 'system';
     nativeTheme.on('updated', () => {
       const c = colors();

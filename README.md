@@ -1,11 +1,11 @@
 # Timesheet
 
-**[Download for Windows (v0.0.4)](https://sunlayggx.github.io/timesheet/)**
+**[Download for Windows (v0.1.0)](https://sunlayggx.github.io/timesheet/)**
 
 Desktop app for weekly timesheets. You pick a role on each PC the first time the app opens.
 
-- **Employer** – hosts the database (`database.json` in the app data folder). Add employees with their weekly contract hours, send each one their connection code, then review weeks: **Approve** or **Return…** with a comment.
-- **Employee** – pastes the connection code, then logs hours per day (one line per task, with a justification) or uses the timer. Hours debt is shown in the header. When the week is done, **Submit timesheet**. Approvals and returned weeks show up in the app and as a Windows notification.
+- **Employer** – hosts the database (`database.json` in the app data folder). Add employees with their contract (weekly hours, working days, start date, yearly vacation and illness hours), send each one their connection code, then review submitted days: **Approve** or **Return…** with a comment. Sets the company rules (holiday calendar, given days, vacation notice, hours debt limits), gives extra hours, and approves vacation requests.
+- **Employee** – pastes the connection code, then logs hours per day (one line per task, with a justification) or uses the timer. Submits day by day or at the end of the week. Fills days with illness leave or free hours, requests vacation, and sees the leave left. Approvals, returns and vacation answers show up in the app and as a Windows notification.
 
 ## Install
 Run `Timesheet-<version>-x64.msi`. The wizard asks for the setup type (**Employer** or **Employee**), the install folder and whether to add a desktop shortcut; for Employer it can also add a Windows Firewall rule so employees can connect. A Start menu shortcut is always created (Windows needs it for the app's notifications).
@@ -14,8 +14,8 @@ Uninstall from **Settings › Apps** or **Programs and Features**. Uninstalling 
 
 Silent install (IT deployment):
 ```
-msiexec /i Timesheet-0.0.4-x64.msi /qn ROLE=employer
-msiexec /i Timesheet-0.0.4-x64.msi /qn ROLE=employee INSTALLFOLDER="D:\Apps\Timesheet\" DESKTOP_SHORTCUT=""
+msiexec /i Timesheet-0.1.0-x64.msi /qn ROLE=employer
+msiexec /i Timesheet-0.1.0-x64.msi /qn ROLE=employee INSTALLFOLDER="D:\Apps\Timesheet\" DESKTOP_SHORTCUT=""
 ```
 `FIREWALL_RULE=""` skips the firewall rule.
 
@@ -25,18 +25,39 @@ The week summary shows the hours left to complete the week and, during the week,
 ## Updates
 Settings › Updates › **Check for updates** compares the installed version with the latest GitHub release and offers its installer. Installing it upgrades in place and keeps your data and setup choices.
 
+## Submitting day by day
+**Submit through <day>** sends every open day up to the last one with hours (today at the latest; the whole week once it is over). Later days stay open and go with the next submission, so an employee can submit each evening. Each submitted day is rounded to the nearest 15 minutes (the difference goes on the day's last work line); days left open are rounded the same way once they are over. The employer approves the submitted days, or returns them with a comment; approved days are locked. A day can't hold more than 24 h, holidays and leave included.
+
 ## Hours debt
-Each week that has ended, or was submitted early, adds `contract hours − hours worked`. Counting starts at the employee's start week.
+Counts every day from the contract start (days before it never count): whole weeks once they are over, and the submitted days of the current week. Each working day is due its share of the weekly contract; every line counts as worked, holidays and leave included.
 Green = ahead (negative), orange = owes less than one week of contract hours, red = owes more than one week.
+The employer can set a **warning** and a **hard** limit (company rules, in hours; empty = off) and exempt an employee in their profile. Past a limit, both sides see a banner and a toast; past the hard limit, a Windows notification too, once a day.
+
+## Holidays and leave
+- **Holidays**: the employer picks the country, state and region (offline calendars from [date-holidays](https://github.com/commenthol/date-holidays), data CC BY-SA 4.0). Public holidays always count; the other ones (optional, bank, observances) count when ticked. **Given days** are one-time days the employer adds. Both fill each working day with its share of the contract, shown with a "Holiday" or "Given day" tag; the employee can still add hours.
+- **Vacation** and **illness leave**: yearly hours from the contract, reset on the contract's anniversary. **Free hours** come only from the employer's **Give hours…** (Employees dialog: one, several or all employees, any bucket, optional expiry).
+- Right-click a day: **Fill with illness leave** / **Fill with free hours** completes the day to its contract share, within what is left. **Request vacation for this day/week…** needs the company's notice (default 14 days); the employer approves or refuses it in **To review**, and approval fills each working day of the range (holidays skipped) with vacation hours. Pending requests can be cancelled in Settings.
+- The employee is reminded once a day when the vacation left must be requested now to be taken before the reset.
+
+## Goals
+A week goal shows above the week; day goals show when hovering a day (a flag marks days with one). Employer and employee each write their own part: the employee can't change the employer's. Edit the week goal from its bar, a day goal from the day's right-click menu.
 
 ## Typing hours
-`7.5`, `7,5`, `7:30`, `7h30`, `7h`, `45m`. Enter / ↑ / ↓ move between rows. Alt+← / Alt+→ change week.
+`7.5`, `7,5`, `7:30`, `7h30`, `7h`, `45m`.
+- **Enter** / **Tab**: hours → justification → hours of the next line of the same day (Shift goes back). **Alt+Enter**: new line inside a justification.
+- **↓** / **↑**: the blank line of the next / previous day, across weeks.
+- **Delete** at the end of a field (nothing after the caret): erases the line. Right-click a line: **Copy line**, **Paste line**, **Erase line**.
+- **Ctrl+Z** / **Ctrl+Y** (or Ctrl+Shift+Z): undo / redo. Submissions can't be undone, only recalled.
+- **Alt+←** / **Alt+→**: change week.
 
 ## Offline and sync
 - The employee app always works from its local copy (`local.json`). Every action — typing a line, the timer, submit, recall — is saved there first.
 - On start it opens one connection to the employer. The first message is the full pull; after that the employer **pushes** fresh data to every connected employee whenever anything changes (approval, contract change, new code). No polling.
 - Local changes not yet sent are queued per week and pushed as soon as the employer is reachable. A push from the employer overwrites the local copy, except weeks with queued changes, which are sent first.
-- If the employer approved a week before a queued change to it arrived, the employer's copy wins and the employee is told.
+- If the employer approved a day before a queued change to it arrived, the employer's copy wins and the employee is told.
+
+## Backup and moving to another PC
+Settings › Database › **Export backup…** writes one encrypted file (AES-256-GCM: any change to it is detected) with the whole employer database and the server certificate. The key is random, shown once, and stored nowhere: without it the file can't be opened. **Import backup…** on the other PC (same or later Timesheet version) asks for the key and replaces its database; the replaced one stays on disk next to it.
 
 ## Appearance
 Settings → Appearance: System (follows Windows), Light or Dark.
@@ -50,8 +71,10 @@ If an employee sees "… doesn't answer", Windows Firewall on the employer's PC 
 
 ## Plugging into other software
 Each approved week is written to the export folder (default `Documents\Timesheets`, set in Settings) as:
-- `<employee>_<YYYY-Www>.json` – `schema: "timesheet/v1"`, employee, week, contract/total/shortfall hours, `entries[]` (`date`, `hours`, `minutes`, `justification`)
-- `<employee>_<YYYY-Www>.csv` – one row per line: `employee,date,hours,minutes,justification,week_start,iso_week,status` (UTF-8, dot decimals)
+- `<employee>_<YYYY-Www>.json` – `schema: "timesheet/v1"`, employee, week, `approvedThrough`, contract/total/shortfall hours of the approved days, `entries[]` (`date`, `hours`, `minutes`, `justification`, `type`: `work`, `holiday`, `given`, `vacation`, `illness` or `free`)
+- `<employee>_<YYYY-Www>.csv` – one row per line: `employee,date,hours,minutes,justification,week_start,iso_week,status,type` (UTF-8, dot decimals)
+
+The file is rewritten at each approval of the week, with every day approved so far.
 
 ## Develop / build
 ```
