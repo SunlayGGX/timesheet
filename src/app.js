@@ -529,7 +529,7 @@ async function connect(code) {
     return "That doesn't look like a connection code. Copy the whole line your employer sent.";
   }
   const r = await call('remote', 'GET', '/api/me', null, creds);
-  if (r.offline) return `Can't reach ${creds.url}. Check that your employer's Timesheet is open and that you're on the same network or VPN.`;
+  if (r.offline) return r.error;
   if (r.status !== 200) return r.body?.error || `Server error ${r.status}`;
   // shortcut: connecting as a different employee drops the previous account's unsynced lines; fine for one person per PC.
   if (local.cache.employee?.id !== r.body.employee.id) { local.cache = { employee: null, weeks: {} }; local.dirty = {}; }

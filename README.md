@@ -1,6 +1,6 @@
 # Timesheet
 
-**[Download for Windows (v0.0.2)](https://sunlayggx.github.io/timesheet/)**
+**[Download for Windows (v0.0.3)](https://sunlayggx.github.io/timesheet/)**
 
 Desktop app for weekly timesheets. You pick a role on each PC the first time the app opens.
 
@@ -14,8 +14,8 @@ Uninstall from **Settings › Apps** or **Programs and Features**. Uninstalling 
 
 Silent install (IT deployment):
 ```
-msiexec /i Timesheet-0.0.2-x64.msi /qn ROLE=employer
-msiexec /i Timesheet-0.0.2-x64.msi /qn ROLE=employee INSTALLFOLDER="D:\Apps\Timesheet\" DESKTOP_SHORTCUT=""
+msiexec /i Timesheet-0.0.3-x64.msi /qn ROLE=employer
+msiexec /i Timesheet-0.0.3-x64.msi /qn ROLE=employee INSTALLFOLDER="D:\Apps\Timesheet\" DESKTOP_SHORTCUT=""
 ```
 `FIREWALL_RULE=""` skips the firewall rule.
 
@@ -45,6 +45,7 @@ Settings → Appearance: System (follows Windows), Light or Dark.
 The employer's app listens on port 4780 on every network adapter (Settings to change the port). The installer adds the Windows Firewall rule for it.
 The connection code uses the **computer name** by default, so it keeps working when the employer's PC changes network (VPN on or off, another Wi-Fi). In Settings › Server you can instead pick a network adapter (its current IPv4 or IPv6 address goes in the code) or type a custom address. Changing it means sending new codes.
 Employees on the same network connect directly. Remote employees need a VPN such as Tailscale. Do not open the port to the internet: the traffic is plain HTTP.
+If an employee sees "… doesn't answer", Windows Firewall on the employer's PC is blocking Timesheet, typically a Block rule Windows saved when its "allow access" prompt was cancelled. Installing 0.0.3 or later as Employer, with the firewall option ticked, deletes Timesheet's old inbound rules and adds a fresh one.
 
 ## Plugging into other software
 Each approved week is written to the export folder (default `Documents\Timesheets`, set in Settings) as:

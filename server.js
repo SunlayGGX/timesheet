@@ -114,4 +114,16 @@ function publicAddress({ adapter, host }, ifaces, hostname) {
   return !ip ? hostname : ip.includes(':') ? `[${ip}]` : ip;
 }
 
-module.exports = { createServer, review, adapters, publicAddress };
+// Why the employer's app can't be reached, in words the employee can act on.
+function unreachable(err, url) {
+  const host = new URL(url).hostname;
+  const codes = [err.cause?.code, ...(err.cause?.errors ?? []).map(e => e.code)];
+  if (codes.includes('ENOTFOUND') || codes.includes('EAI_AGAIN'))
+    return `No computer called ${host} was found. Check that you're on the same network or VPN as your employer.`;
+  if (codes.includes('ECONNREFUSED'))
+    return `${host} was found, but Timesheet isn't open there. Ask your employer to open Timesheet.`;
+  return `${host} doesn't answer. Check that Timesheet is open on your employer's computer and that its firewall lets Timesheet through `
+    + '(reinstalling Timesheet there with the firewall option ticked fixes it).';
+}
+
+module.exports = { createServer, review, adapters, publicAddress, unreachable };

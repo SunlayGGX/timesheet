@@ -18,7 +18,14 @@
     <util:CloseApplication Id="CloseTimesheet" Target="Timesheet.exe" CloseMessage="yes" RebootPrompt="no" />
     <InstallExecuteSequence>
       <Custom Action="override Wix4CloseApplications_$(sys.BUILDARCHSHORT)" Before="InstallValidate" />
+      <Custom Action="ClearFirewallRules" Before="InstallFiles" Condition='NOT Installed AND ROLE = "employer" AND FIREWALL_RULE' />
     </InstallExecuteSequence>
+
+    <!-- Before adding our firewall rule, delete the app's other inbound rules. Windows' "allow access" prompt (0.0.1 only
+         covered private networks) saves a Block rule for each unticked network type, and a Block rule beats our Allow rule. -->
+    <StandardDirectory Id="System64Folder" />
+    <CustomAction Id="ClearFirewallRules" Directory="System64Folder" Execute="deferred" Impersonate="no" Return="ignore"
+                  ExeCommand='"[System64Folder]netsh.exe" advfirewall firewall delete rule name=all dir=in program="[INSTALLFOLDER]Timesheet.exe"' />
 
     <!-- Programs and Features entry -->
     <Icon Id="icon.ico" SourceFile="$(sys.SOURCEFILEDIR)..\build\icon.ico" />

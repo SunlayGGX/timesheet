@@ -4,7 +4,9 @@ const fs = require('node:fs');
 const os = require('node:os');
 const crypto = require('node:crypto');
 const L = require('./src/logic');
-const { createServer, review, adapters, publicAddress } = require('./server');
+const { createServer, review, adapters, publicAddress, unreachable } = require('./server');
+// A computer name often resolves to an IPv6 link-local address first, which Node can't use (it drops the zone): try IPv4 first.
+require('node:dns').setDefaultResultOrder('ipv4first');
 
 if (process.env.TIMESHEET_DATA_DIR) app.setPath('userData', path.resolve(process.env.TIMESHEET_DATA_DIR));
 app.setAppUserModelId('app.timesheet.desktop');
@@ -150,7 +152,7 @@ handle('remote', async (method, route, body, creds = local.data.server) => {
     });
     return { status: res.status, body: await res.json().catch(() => null) };
   } catch (e) {
-    return { offline: true, error: e.message };
+    return { offline: true, error: unreachable(e, creds.url) };
   }
 });
 

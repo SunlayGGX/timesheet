@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { createServer, review, publicAddress } = require('../server');
+const { createServer, review, publicAddress, unreachable } = require('../server');
 
 test('pull on connect, push on change, submit/recall/lock, employer review', async t => {
   const db = { data: { employees: [{ id: 'e1', name: 'Ana', contractHours: 40, startWeek: '2026-12-07', token: 'secret-token' }], weeks: {} }, save() {} };
@@ -66,4 +66,14 @@ test('connection code address: computer name by default, adapter address or cust
   assert.equal(publicAddress({ adapter: 'Wi-Fi' }, ifaces, 'OFFICE-PC'), 'OFFICE-PC'); // unplugged adapter: fall back
   assert.equal(publicAddress({ adapter: 'custom', host: 'pc.example.com' }, ifaces, 'OFFICE-PC'), 'pc.example.com');
   assert.equal(publicAddress({ host: '10.0.0.5' }, ifaces, 'OFFICE-PC'), '10.0.0.5'); // settings saved before "adapter" existed
+});
+test('unreachable: says why the employer cannot be reached', async () => {
+  const fail = url => fetch(url, { signal: AbortSignal.timeout(5000) }).then(() => assert.fail('should not connect'), e => unreachable(e, url));
+  const closed = createServer({ data: { employees: [], weeks: {} }, save() {} }).listen(0, '127.0.0.1');
+  await new Promise(r => closed.once('listening', r));
+  const port = closed.address().port;
+  closed.close();
+  assert.match(await fail(`http://127.0.0.1:${port}`), /isn't open there/);
+  assert.match(await fail('http://no-such-pc.invalid:4780'), /No computer called no-such-pc\.invalid/);
+  assert.match(unreachable(new DOMException('timed out', 'TimeoutError'), 'http://OFFICE-PC:4780'), /office-pc doesn't answer/);
 });
