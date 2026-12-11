@@ -1,3 +1,5 @@
 node_modules/
 dist/
 .wix/
+installer/FolderPicker/bin/
+installer/FolderPicker/obj/

@@ -169,11 +169,17 @@
       </Component>
     </Feature>
 
+    <!-- The wizard's Change... buttons open the Windows folder dialog (installer/FolderPicker) on the property FOLDER_PICK names.
+         Return="ignore": if it can't run, the folder can still be typed. -->
+    <Binary Id="FolderPicker" SourceFile="$(sys.SOURCEFILEDIR)FolderPicker\bin\Release\net472\FolderPicker.CA.dll" />
+    <CustomAction Id="PickFolder" BinaryRef="FolderPicker" DllEntry="PickFolder" Execute="immediate" Return="ignore" />
+
     <!-- "Launch Timesheet" checkbox on the last page -->
     <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="Launch Timesheet" />
     <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOX" Value="1" />
-    <SetProperty Id="WixShellExecTarget" Value="[INSTALLFOLDER]Timesheet.exe" Before="ExecuteAction" Sequence="ui" />
-    <CustomAction Id="LaunchApplication" DllEntry="WixShellExec" Impersonate="yes" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)" />
+    <!-- Started by Explorer, as the signed-in user: a program the installer starts itself ends when Setup closes. The target
+         is set on Finish (ExitDialog), once the wizard's folder and scope choices are final. -->
+    <CustomAction Id="LaunchApplication" DllEntry="WixUnelevatedShellExec" Impersonate="yes" BinaryRef="Wix4UtilCA_$(sys.BUILDARCHSHORT)" />
 
     <WixVariable Id="WixUIBannerBmp" Value="$(sys.SOURCEFILEDIR)banner.bmp" />
     <WixVariable Id="WixUIDialogBmp" Value="$(sys.SOURCEFILEDIR)dialog.bmp" />
@@ -191,7 +197,6 @@
       <Property Id="WIXUI_INSTALLDIR" Value="INSTALLFOLDER" />
       <Property Id="ARPNOMODIFY" Value="1" />
 
-      <DialogRef Id="BrowseDlg" />
       <DialogRef Id="DiskCostDlg" />
       <DialogRef Id="ErrorDlg" />
       <DialogRef Id="FatalError" />
@@ -202,9 +207,8 @@
       <DialogRef Id="ResumeDlg" />
       <DialogRef Id="UserExit" />
 
-      <Publish Dialog="BrowseDlg" Control="OK" Event="DoAction" Value="WixUIValidatePath_$(sys.BUILDARCHSHORT)" Order="3" Condition="NOT WIXUI_DONTVALIDATEPATH" />
-      <Publish Dialog="BrowseDlg" Control="OK" Event="SpawnDialog" Value="InvalidDirDlg" Order="4" Condition='NOT WIXUI_DONTVALIDATEPATH AND WIXUI_INSTALLDIR_VALID&lt;&gt;"1"' />
 
+      <Publish Dialog="ExitDialog" Control="Finish" Property="WixUnelevatedShellExecTarget" Value="[INSTALLFOLDER]Timesheet.exe" Order="997" />
       <Publish Dialog="ExitDialog" Control="Finish" Event="DoAction" Value="LaunchApplication" Order="998" Condition="WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 AND NOT Installed" />
       <Publish Dialog="ExitDialog" Control="Finish" Event="EndDialog" Value="Return" Order="999" />
 
@@ -224,13 +228,9 @@
       <Publish Dialog="RoleDlg" Control="Back" Event="NewDialog" Value="WelcomeDlg" Condition="NOT WIX_UPGRADE_DETECTED" />
       <Publish Dialog="RoleDlg" Control="Back" Event="NewDialog" Value="UpdateDlg" Condition="WIX_UPGRADE_DETECTED" />
       <Publish Dialog="RoleDlg" Control="Next" Property="ROLE" Value="[WIZARD_ROLE]" Order="1" />
-      <!-- Suggested scope, when the setup type changes: only for me for an employee, all users for the employer (firewall rule). -->
-      <Publish Dialog="RoleDlg" Control="Next" Property="WIZARD_SCOPE" Value="user" Order="2" Condition='WIZARD_ROLE = "employee" AND WIZARD_ROLE &lt;&gt; LAST_ROLE' />
-      <Publish Dialog="RoleDlg" Control="Next" Property="WIZARD_SCOPE" Value="machine" Order="3" Condition='WIZARD_ROLE = "employer" AND WIZARD_ROLE &lt;&gt; LAST_ROLE' />
-      <Publish Dialog="RoleDlg" Control="Next" Property="LAST_ROLE" Value="[WIZARD_ROLE]" Order="4" />
-      <Publish Dialog="RoleDlg" Control="Next" Event="NewDialog" Value="ScopeDlg" Order="5" Condition="NOT WIX_UPGRADE_DETECTED" />
+      <Publish Dialog="RoleDlg" Control="Next" Event="NewDialog" Value="ScopeDlg" Order="2" Condition="NOT WIX_UPGRADE_DETECTED" />
       <!-- An update keeps the installed copy's scope: changing it would leave the old copy installed next to the new one. -->
-      <Publish Dialog="RoleDlg" Control="Next" Event="NewDialog" Value="InstallDirDlg" Order="6" Condition="WIX_UPGRADE_DETECTED" />
+      <Publish Dialog="RoleDlg" Control="Next" Event="NewDialog" Value="InstallDirDlg" Order="3" Condition="WIX_UPGRADE_DETECTED" />
 
       <Publish Dialog="ScopeDlg" Control="Back" Event="NewDialog" Value="RoleDlg" />
       <!-- Only for me: ALLUSERS empty = plain per-user install (the Install button then has no administrator shield). -->
@@ -244,12 +244,18 @@
 
       <Publish Dialog="InstallDirDlg" Control="Back" Event="NewDialog" Value="ScopeDlg" Condition="NOT WIX_UPGRADE_DETECTED" />
       <Publish Dialog="InstallDirDlg" Control="Back" Event="NewDialog" Value="RoleDlg" Condition="WIX_UPGRADE_DETECTED" />
-      <Publish Dialog="InstallDirDlg" Control="Next" Event="SetTargetPath" Value="[WIXUI_INSTALLDIR]" Order="1" />
-      <Publish Dialog="InstallDirDlg" Control="Next" Event="DoAction" Value="WixUIValidatePath_$(sys.BUILDARCHSHORT)" Order="2" Condition="NOT WIXUI_DONTVALIDATEPATH" />
-      <Publish Dialog="InstallDirDlg" Control="Next" Event="SpawnDialog" Value="InvalidDirDlg" Order="3" Condition='NOT WIXUI_DONTVALIDATEPATH AND WIXUI_INSTALLDIR_VALID&lt;&gt;"1"' />
-      <Publish Dialog="InstallDirDlg" Control="Next" Event="NewDialog" Value="OptionsDlg" Order="4" Condition='WIXUI_DONTVALIDATEPATH OR WIXUI_INSTALLDIR_VALID="1"' />
-      <Publish Dialog="InstallDirDlg" Control="ChangeFolder" Property="_BrowseProperty" Value="[WIXUI_INSTALLDIR]" Order="1" />
-      <Publish Dialog="InstallDirDlg" Control="ChangeFolder" Event="SpawnDialog" Value="BrowseDlg" Order="2" />
+      <!-- The app always goes in a folder of its own: a picked or typed folder gets Timesheet\ appended, unless it is one. -->
+      <Publish Dialog="InstallDirDlg" Control="Next" Property="INSTALLFOLDER" Value="[INSTALLFOLDER]Timesheet\" Order="1" Condition='NOT (INSTALLFOLDER ~&gt;&gt; "\Timesheet\" OR INSTALLFOLDER ~&gt;&gt; "\Timesheet") AND INSTALLFOLDER &gt;&gt; "\"' />
+      <Publish Dialog="InstallDirDlg" Control="Next" Property="INSTALLFOLDER" Value="[INSTALLFOLDER]\Timesheet\" Order="2" Condition='NOT (INSTALLFOLDER ~&gt;&gt; "\Timesheet\" OR INSTALLFOLDER ~&gt;&gt; "\Timesheet" OR INSTALLFOLDER &gt;&gt; "\")' />
+      <Publish Dialog="InstallDirDlg" Control="Next" Event="SetTargetPath" Value="[WIXUI_INSTALLDIR]" Order="3" />
+      <Publish Dialog="InstallDirDlg" Control="Next" Event="DoAction" Value="WixUIValidatePath_$(sys.BUILDARCHSHORT)" Order="4" Condition="NOT WIXUI_DONTVALIDATEPATH" />
+      <Publish Dialog="InstallDirDlg" Control="Next" Event="SpawnDialog" Value="InvalidDirDlg" Order="5" Condition='NOT WIXUI_DONTVALIDATEPATH AND WIXUI_INSTALLDIR_VALID&lt;&gt;"1"' />
+      <Publish Dialog="InstallDirDlg" Control="Next" Event="NewDialog" Value="OptionsDlg" Order="6" Condition='WIXUI_DONTVALIDATEPATH OR WIXUI_INSTALLDIR_VALID="1"' />
+      <Publish Dialog="InstallDirDlg" Control="ChangeFolder" Property="FOLDER_PICK" Value="INSTALLFOLDER" Order="1" />
+      <Publish Dialog="InstallDirDlg" Control="ChangeFolder" Event="DoAction" Value="PickFolder" Order="2" />
+      <Publish Dialog="InstallDirDlg" Control="ChangeFolder" Property="INSTALLFOLDER" Value="[INSTALLFOLDER]Timesheet\" Order="3" Condition='NOT (INSTALLFOLDER ~&gt;&gt; "\Timesheet\" OR INSTALLFOLDER ~&gt;&gt; "\Timesheet") AND INSTALLFOLDER &gt;&gt; "\"' />
+      <!-- Setting a property again redraws the controls that show it. -->
+      <Publish Dialog="InstallDirDlg" Control="ChangeFolder" Property="INSTALLFOLDER" Value="[INSTALLFOLDER]" Order="4" />
 
       <Publish Dialog="OptionsDlg" Control="Back" Event="NewDialog" Value="InstallDirDlg" />
       <Publish Dialog="OptionsDlg" Control="Next" Event="SetTargetPath" Value="DATAFOLDER" Order="1" Condition='ROLE = "employer"' />
@@ -325,8 +331,9 @@
                  HideCondition='ROLE &lt;&gt; "employer" OR PREV_SETTINGS &gt;= 2' ShowCondition='ROLE = "employer" AND PREV_SETTINGS &lt; 2' />
         <Control Id="DataFolder" Type="PathEdit" X="25" Y="76" Width="260" Height="18" Property="DATAFOLDER" HideCondition='ROLE &lt;&gt; "employer" OR PREV_SETTINGS &gt;= 2' ShowCondition='ROLE = "employer" AND PREV_SETTINGS &lt; 2' />
         <Control Id="ChangeDataFolder" Type="PushButton" X="290" Y="76" Width="56" Height="17" Text="!(loc.InstallDirDlgChange)" HideCondition='ROLE &lt;&gt; "employer" OR PREV_SETTINGS &gt;= 2' ShowCondition='ROLE = "employer" AND PREV_SETTINGS &lt; 2'>
-          <Publish Property="_BrowseProperty" Value="DATAFOLDER" />
-          <Publish Event="SpawnDialog" Value="BrowseDlg" />
+          <Publish Property="FOLDER_PICK" Value="DATAFOLDER" />
+          <Publish Event="DoAction" Value="PickFolder" />
+          <Publish Property="DATAFOLDER" Value="[DATAFOLDER]" />
         </Control>
         <Control Id="DataFolderText" Type="Text" X="25" Y="98" Width="320" Height="24" NoPrefix="yes"
                  Text="Can differ from the app folder. Timesheet moves its database there on its next start. Uninstalling never deletes it."
@@ -387,8 +394,9 @@
                  HideCondition='ROLE &lt;&gt; "employer"' ShowCondition='ROLE = "employer"' />
         <Control Id="DataFolder" Type="PathEdit" X="25" Y="174" Width="260" Height="18" Property="DATAFOLDER" HideCondition='ROLE &lt;&gt; "employer"' ShowCondition='ROLE = "employer"' />
         <Control Id="ChangeDataFolder" Type="PushButton" X="290" Y="174" Width="56" Height="17" Text="!(loc.InstallDirDlgChange)" HideCondition='ROLE &lt;&gt; "employer"' ShowCondition='ROLE = "employer"'>
-          <Publish Property="_BrowseProperty" Value="DATAFOLDER" />
-          <Publish Event="SpawnDialog" Value="BrowseDlg" />
+          <Publish Property="FOLDER_PICK" Value="DATAFOLDER" />
+          <Publish Event="DoAction" Value="PickFolder" />
+          <Publish Property="DATAFOLDER" Value="[DATAFOLDER]" />
         </Control>
         <Control Id="DataFolderText" Type="Text" X="25" Y="196" Width="320" Height="24" NoPrefix="yes"
                  Text="Can differ from the app folder. Timesheet moves its database there on its next start. Uninstalling never deletes it."

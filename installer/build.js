@@ -18,6 +18,7 @@ const root = path.join(__dirname, '..');
 const run = (...args) => execFileSync('dotnet', args, { cwd: root, stdio: 'inherit' });
 
 run('tool', 'restore');
+run('build', 'installer/FolderPicker', '-c', 'Release', '-nologo', '-v', 'q'); // the wizard's folder dialog (custom action)
 run('wix', 'extension', 'add', ...exts.map(e => `${e}/${WIX}`));
 const msi = `Timesheet-${version}-x64.msi`;
 // EmployeeSettings: the settings version without the employer-only options ("role": "employer").

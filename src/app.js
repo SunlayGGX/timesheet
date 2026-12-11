@@ -23,6 +23,7 @@ const P = {
   flag: '<path d="M5 21V4M5 4h11l-2 4 2 4H5"/>',
   sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
   alert: '<path d="M12 9v4M12 17h.01"/><path d="M10.3 3.9L1.8 18a2 2 0 001.7 3h17a2 2 0 001.7-3L13.7 3.9a2 2 0 00-3.4 0z"/>',
+  home: '<path d="M3 11l9-8 9 8"/><path d="M5 9.5V20h14V9.5"/>',
 };
 const ico = name => `<svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${P[name]}</svg>`;
 
@@ -73,7 +74,8 @@ const saveLocal = () => call('local:save', local);
 const goWeek = n => { ws = L.addDays(ws, n); render(); };
 
 (async function boot() {
-  for (const [id, name] of [['logo', 'clock'], ['prevBtn', 'left'], ['nextBtn', 'right'], ['settingsBtn', 'settings'], ['peopleBtn', 'users']]) $('#' + id).innerHTML = ico(name);
+  for (const [id, name] of [['logo', 'clock'], ['prevBtn', 'left'], ['nextBtn', 'right'], ['settingsBtn', 'settings']]) $('#' + id).innerHTML = ico(name);
+  $('#homeBtn').innerHTML = `${ico('home')}<span class="lbl">Home</span>`;
   bindChrome();
   bindGrid();
   local = await call('local:get');
@@ -86,10 +88,8 @@ const goWeek = n => { ws = L.addDays(ws, n); render(); };
 async function start() {
   if (isEmployer()) {
     db = await call('db:get');
-    empId = db.employees[0]?.id ?? null;
     window.api.onDbChanged(reloadDb);
-    render();
-    if (!db.employees.length) openEmployees();
+    render(); // Home: no employee picked
     checkLimits();
   } else {
     for (const [w, doc] of Object.entries(local.cache.weeks)) L.normalizeWeek(doc, w); // weeks saved by 0.0.x
@@ -105,15 +105,24 @@ async function start() {
 
 async function reloadDb() {
   db = await call('db:get');
-  if (!db.employees.some(e => e.id === empId)) empId = db.employees[0]?.id ?? null;
+  if (!db.employees.some(e => e.id === empId)) empId = null; // deleted: back Home
   render();
   checkLimits();
 }
 
 /* ---------- rendering ---------- */
 
+const atHome = () => isEmployer() && !empId; // the employer's Home page, not an employee's weeks
+
 function render() {
   renderHeader();
+  $('#home').hidden = !atHome();
+  $('#summary').hidden = atHome();
+  if (atHome()) {
+    $('#goalbar').hidden = $('#gridwrap').hidden = true;
+    $('#banner').innerHTML = '';
+    return renderHome();
+  }
   renderGoal();
   renderSummary();
   renderBanner();
@@ -126,12 +135,15 @@ function renderHeader() {
   $('#weekNo').textContent = `Week ${L.weekNumber(ws)}`;
   $('#todayBtn').disabled = ws === L.mondayOf(L.today());
   $('#roleTag').hidden = !emp;
-  $('#peopleBtn').hidden = $('#reviewBtn').hidden = !emp;
+  $('#homeBtn').hidden = $('#reviewBtn').hidden = !emp;
+  $('#homeBtn').classList.toggle('on', atHome());
+  $('.weeknav').hidden = atHome();
   $('#syncBtn').hidden = $('#timer').hidden = emp;
   renderDebt();
   if (emp) {
     $('#empPick').hidden = !db.employees.length;
-    $('#empPick').innerHTML = db.employees.map(e => `<option value="${esc(e.id)}"${e.id === empId ? ' selected' : ''}>${esc(e.name)}</option>`).join('');
+    $('#empPick').innerHTML = `<option value="" disabled${empId ? '' : ' selected'}>Employee…</option>` +
+      db.employees.map(e => `<option value="${esc(e.id)}"${e.id === empId ? ' selected' : ''}>${esc(e.name)}</option>`).join('');
     const n = pendingReviews().length + pendingRequests().length;
     $('#reviewBtn').innerHTML = `${ico('inbox')}<span class="lbl">To review</span>${n ? `<span class="badge">${n}</span>` : ''}`;
   } else {
@@ -166,10 +178,8 @@ function renderGoal() {
 function renderSummary() {
   const el = $('#summary'), p = profile();
   $('#gridwrap').hidden = !p;
-  if (!p) {
-    el.innerHTML = isEmployer()
-      ? `<div class="empty">${ico('users')}<b>No employees yet</b><span>Add an employee, set their weekly contract hours, then send them their connection code.</span><button class="btn primary" data-act="addEmployee">${ico('plus')} Add employee</button></div>`
-      : `<div class="empty">${ico('clock')}<b>Not connected</b><span>Connect to your employer to load your contract and start logging hours.</span><button class="btn primary" data-act="connect">Connect</button></div>`;
+  if (!p) { // employee only: the employer is on Home without one
+    el.innerHTML = `<div class="empty">${ico('clock')}<b>Not connected</b><span>Connect to your employer to load your contract and start logging hours.</span><button class="btn primary" data-act="connect">Connect</button></div>`;
     return;
   }
   const doc = weekDoc(), total = L.worked(weekLines()), contract = L.weekDue(p, ws), left = contract - total;
@@ -444,7 +454,8 @@ function dayMenu(e) {
       ['Request vacation for this day…', () => requestVacation(d, d)],
       ['Request vacation for this week…', () => requestVacation(ws, L.addDays(ws, 6))]);
   }
-  contextMenu(e.clientX, e.clientY, items);
+  const edit = editItems(e.target);
+  contextMenu(e.clientX, e.clientY, edit.length ? [...edit, '-', ...items] : items);
 }
 
 // Undo/redo: whole-week snapshots of this computer's copy, taken before each change.
@@ -520,9 +531,11 @@ function bindChrome() {
   $('#weekLabel').onclick = () => { const p = $('#datePick'); p.value = ws; p.showPicker(); };
   $('#datePick').onchange = e => { if (e.target.value) { ws = L.mondayOf(e.target.value); render(); } };
   $('#empPick').onchange = e => { empId = e.target.value; render(); };
+  $('#homeBtn').onclick = () => { empId = null; render(); };
   $('#settingsBtn').onclick = () => (isEmployer() ? openEmployerSettings() : openEmployeeSettings());
-  $('#peopleBtn').onclick = () => openEmployees();
   $('#reviewBtn').onclick = e => openQueue(e.currentTarget);
+  $('#homeReview').onclick = ev => queueClick(ev, () => {});
+  $('#homePeople').onclick = peopleClick;
   $('#syncBtn').onclick = () => (!local.server || online === 'denied' ? openConnect(false) : call('events:start'));
   $('#goalbar').onclick = e => { if (e.target.closest('[data-act=weekGoal]')) editGoal(null); };
   $('#summary').onclick = e => {
@@ -530,9 +543,14 @@ function bindChrome() {
     ({
       submit: submitWeek, recall: recallWeek,
       approve: () => review('approved'), return: () => review('rejected'),
-      addEmployee: () => editEmployee(), connect: () => openConnect(false),
+      connect: () => openConnect(false),
     })[act]?.();
   };
+  addEventListener('contextmenu', e => {
+    if (e.defaultPrevented) return; // the grid's day menu, which has these items too
+    const items = editItems(e.target);
+    if (items.length) { e.preventDefault(); contextMenu(e.clientX, e.clientY, items); }
+  });
   addEventListener('keydown', e => {
     if (!$('#modal').hidden || !local) return;
     if (e.altKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
@@ -965,9 +983,10 @@ function requestHours(e, r) {
   return n;
 }
 
-function openQueue(anchor) {
+// Submitted weeks and vacation requests: the header's To review popover and the Home page's card.
+function queueHtml() {
   const items = pendingReviews(), reqs = pendingRequests();
-  const { el, close } = popover(anchor, `<div class="pop-title">Waiting for your approval</div>` + (items.map(({ e, w }) => {
+  return (items.map(({ e, w }) => {
     const d = db.weeks[e.id][w];
     return `<button class="qitem" data-e="${esc(e.id)}" data-w="${w}">
       <span class="avatar sm">${esc(initials(e.name))}</span>
@@ -982,27 +1001,33 @@ function openQueue(anchor) {
         <span class="qtext"><b>${esc(e.name)}</b><small>${range(r.from, r.to)} · ${fmtH(need)} of ${fmtH(b.vacation)} left${r.note ? ` · ${esc(r.note)}` : ''}</small></span>
         <button class="btn sm" data-act="refuse">Refuse</button><button class="btn sm good" data-act="grant">Approve</button>
       </div>`;
-    }).join('') : ''), { wide: true });
-  el.onclick = async ev => {
-    const act = ev.target.closest('[data-act]')?.dataset.act, rq = ev.target.closest('[data-r]')?.dataset.r;
-    if (rq && act) {
-      close();
-      let comment = '';
-      if (act === 'refuse') {
-        comment = await promptModal('Refuse this vacation request?', 'Reason (optional, the employee sees it)', 'Refuse');
-        if (comment === null) return;
-      }
-      const r = await call('db:reviewRequest', rq, act === 'grant' ? 'approved' : 'refused', comment);
-      await reloadDb();
-      return r.error ? toast(r.error, 'bad') : toast(act === 'grant' ? `Approved · ${fmtH(r.filled)} of vacation added to the timesheet` : 'Request refused', 'good');
-    }
-    const b = ev.target.closest('.qitem[data-w]');
-    if (!b) return;
-    empId = b.dataset.e;
-    ws = b.dataset.w;
+    }).join('') : '');
+}
+
+function openQueue(anchor) {
+  const { el, close } = popover(anchor, `<div class="pop-title">Waiting for your approval</div>${queueHtml()}`, { wide: true });
+  el.onclick = ev => queueClick(ev, close);
+}
+
+async function queueClick(ev, close) {
+  const act = ev.target.closest('[data-act]')?.dataset.act, rq = ev.target.closest('[data-r]')?.dataset.r;
+  if (rq && act) {
     close();
-    render();
-  };
+    let comment = '';
+    if (act === 'refuse') {
+      comment = await promptModal('Refuse this vacation request?', 'Reason (optional, the employee sees it)', 'Refuse');
+      if (comment === null) return;
+    }
+    const r = await call('db:reviewRequest', rq, act === 'grant' ? 'approved' : 'refused', comment);
+    await reloadDb();
+    return r.error ? toast(r.error, 'bad') : toast(act === 'grant' ? `Approved · ${fmtH(r.filled)} of vacation added to the timesheet` : 'Request refused', 'good');
+  }
+  const b = ev.target.closest('.qitem[data-w]');
+  if (!b) return;
+  empId = b.dataset.e;
+  ws = b.dataset.w;
+  close();
+  render();
 }
 
 async function review(status) {
@@ -1019,11 +1044,12 @@ async function review(status) {
   toast(status === 'approved' ? `Approved · exported to ${r.exported}` : 'Returned to employee', 'good');
 }
 
-function openEmployees() {
+// Employer Home page: what waits for review, the employees, the company rules. An employee's weeks are their own page.
+function renderHome() {
   const c = db.settings;
-  const { el } = modal(`
-    <h2>Employees</h2>
-    <p class="muted">Each employee connects with their own code. Send it privately — anyone holding it can log hours as that person.</p>
+  $('#homeReview').innerHTML = `<div class="card-head"><h2>To review</h2></div>${queueHtml()}`;
+  $('#homePeople').innerHTML = `<div class="card-head"><h2>Employees</h2>${db.employees.length ? '<button class="btn sm" data-act="give">Give hours…</button>' : ''}<button class="btn sm primary" data-act="add">${ico('plus')} Add employee</button></div>
+    <p class="hint">Each employee connects with their own code. Send it privately — anyone holding it can log hours as that person.</p>
     <div class="people">${db.employees.map(e => {
       const b = empBalances(e), lim = L.limitLevel(L.debt(e, db.weeks[e.id] ?? {}, db.holidays), e, c);
       return `<div class="person" data-id="${esc(e.id)}">
@@ -1033,24 +1059,27 @@ function openEmployees() {
           <small>Left: ${fmtH(b.vacation)} vacation · ${fmtH(b.illness)} illness${b.free ? ` · ${fmtH(b.free)} free` : ''}</small></span>
         <button class="btn sm" data-act="copy">${ico('copy')} Copy code</button>
         <button class="btn sm" data-act="edit">Edit</button>
+        <button class="btn sm primary" data-act="open">Timesheets</button>
       </div>`;
-    }).join('') || '<div class="empty-sm">No employees yet.</div>'}
-    </div>
-    <div class="modal-actions"><button class="btn" data-close>Close</button>${db.employees.length ? '<button class="btn" data-act="give">Give hours…</button>' : ''}<button class="btn primary" data-act="add" autofocus>${ico('plus')} Add employee</button></div>`, { wide: true });
-  el.onclick = e => {
-    const act = e.target.closest('[data-act]')?.dataset.act;
-    const emp = db.employees.find(x => x.id === e.target.closest('[data-id]')?.dataset.id);
-    if (act === 'copy') { call('copy', connCode(emp)); toast(`Connection code for ${emp.name} copied`, 'good'); }
-    if (act === 'edit') editEmployee(emp);
-    if (act === 'add') editEmployee();
-    if (act === 'give') openGiveHours();
-  };
+    }).join('') || '<div class="empty-sm">No employees yet: add one, then send them their connection code.</div>'}
+    </div>`;
+  if (!companyDirty) renderCompany($('#homeCompany'));
+}
+
+function peopleClick(e) {
+  const act = e.target.closest('[data-act]')?.dataset.act;
+  const emp = db.employees.find(x => x.id === e.target.closest('[data-id]')?.dataset.id);
+  if (act === 'open') { empId = emp.id; render(); }
+  if (act === 'copy') { call('copy', connCode(emp)); toast(`Connection code for ${emp.name} copied`, 'good'); }
+  if (act === 'edit') editEmployee(emp);
+  if (act === 'add') editEmployee();
+  if (act === 'give') openGiveHours();
 }
 
 function editEmployee(emp) {
   const cur = emp ? L.currentContract(emp) : null;
   const grants = emp ? db.grants.filter(g => g.employeeId === emp.id) : [], reqs = emp ? db.requests.filter(r => r.employeeId === emp.id) : [];
-  const { el } = modal(`
+  const { el, close } = modal(`
     <h2>${emp ? 'Edit employee' : 'Add employee'}</h2>
     <form>
       <label class="field"><span>Full name</span><input id="fName" value="${esc(emp?.name)}" maxlength="100" required autofocus></label>
@@ -1072,7 +1101,7 @@ function editEmployee(emp) {
         <h3>Vacation requests</h3><div class="reqs">${requestRows(reqs, false)}</div>` : ''}
       ${emp ? '<div class="danger-zone"><button type="button" class="btn link" data-act="regen">New connection code…</button><button type="button" class="btn link danger" data-act="del">Delete employee…</button></div>' : ''}
       <div class="err"></div>
-      <div class="modal-actions"><button type="button" class="btn" data-act="back">Cancel</button><button class="btn primary">${emp ? 'Save' : 'Add employee'}</button></div>
+      <div class="modal-actions"><button type="button" class="btn" data-close>Cancel</button><button class="btn primary">${emp ? 'Save' : 'Add employee'}</button></div>
     </form>`, { wide: true });
   const v = id => el.querySelector(id).value;
   el.querySelector('form').onsubmit = async e => {
@@ -1081,14 +1110,11 @@ function editEmployee(emp) {
       vacationHours: Number(v('#fVac')), illnessHours: Number(v('#fIll')), debtLimits: el.querySelector('#fLimits').checked });
     if (r.error) return (el.querySelector('.err').textContent = r.error);
     await reloadDb();
-    empId = r.id;
-    render();
+    close();
     if (!emp) { call('copy', connCode(r)); toast(`${r.name} added · connection code copied`, 'good'); }
-    openEmployees();
   };
   el.onclick = async e => {
     const act = e.target.closest('[data-act]')?.dataset.act;
-    if (act === 'back') openEmployees();
     if (act === 'change') changeContract(emp);
     if (act === 'delContract') {
       const from = e.target.closest('[data-from]').dataset.from;
@@ -1108,13 +1134,11 @@ function editEmployee(emp) {
       await reloadDb();
       call('copy', connCode(db.employees.find(x => x.id === emp.id)));
       toast('New code copied — the old one no longer works', 'good');
-      openEmployees();
     }
     if (act === 'del' && await confirmModal(`Delete ${esc(emp.name)}?`, '<p>This permanently removes the employee and <b>all their timesheets, leave and requests</b> from your database. Files already exported are kept.</p>', 'Delete', 'danger')) {
       await call('db:deleteEmployee', emp.id);
       await reloadDb();
       toast(`${emp.name} deleted`);
-      openEmployees();
     }
   };
 }
@@ -1150,7 +1174,7 @@ function changeContract(emp) {
 }
 
 function openGiveHours() {
-  const { el } = modal(`
+  const { el, close } = modal(`
     <h2>Give hours</h2>
     <p class="muted">Adds hours to a leave bucket. Free hours are used like illness leave: the employee fills a day with them.</p>
     <form>
@@ -1163,11 +1187,10 @@ function openGiveHours() {
         <label class="field"><span>Note (optional)</span><input id="gNote" maxlength="200" placeholder="e.g. Thanks for the launch weekend"></label>
       </div>
       <div class="err"></div>
-      <div class="modal-actions"><button type="button" class="btn" data-act="back">Cancel</button><button class="btn primary">Give hours</button></div>
+      <div class="modal-actions"><button type="button" class="btn" data-close>Cancel</button><button class="btn primary">Give hours</button></div>
     </form>`, { wide: true });
   const boxes = () => [...el.querySelectorAll('input[name=emp]')];
   el.querySelector('#gAll').onchange = e => boxes().forEach(b => { b.checked = e.target.checked; });
-  el.onclick = e => { if (e.target.closest('[data-act=back]')) openEmployees(); };
   el.querySelector('form').onsubmit = async e => {
     e.preventDefault();
     const r = await call('db:grant', { employeeIds: boxes().filter(b => b.checked).map(b => b.value), bucket: el.querySelector('#gBucket').value,
@@ -1175,7 +1198,7 @@ function openGiveHours() {
     if (r.error) return (el.querySelector('.err').textContent = r.error);
     await reloadDb();
     toast(`Hours given to ${r.count} employee${r.count > 1 ? 's' : ''}`, 'good');
-    openEmployees();
+    close();
   };
 }
 
@@ -1198,8 +1221,6 @@ function openEmployerSettings() {
     </div>
     <label class="field" id="sHostRow"${mode === 'custom' ? '' : ' hidden'}><span>Custom address</span><input id="sHost" value="${esc(s.host)}" placeholder="e.g. office-pc.example.com or a VPN address"></label>
     <p class="hint">The computer name keeps working when this PC changes network (VPN on or off, another Wi-Fi). An adapter's address stops working when that address changes. For staff outside the office use a VPN (e.g. Tailscale) — don't open this port to the internet. Changing this or the port means sending new codes.</p>
-    <h3>Company rules</h3>
-    <div class="update-row"><button class="btn sm" data-act="company">Holidays, vacation notice and debt limits…</button></div>
     <h3>Approved timesheets</h3>
     <p class="hint">Each approved week is saved here as JSON and CSV, ready to import into payroll or your ERP.</p>
     <div class="pathrow"><input id="sExport" value="${esc(s.exportDir)}" readonly><button class="btn sm" data-act="browse">Browse…</button><button class="btn sm" data-act="open">Open</button></div>
@@ -1220,7 +1241,6 @@ function openEmployerSettings() {
     if (act === 'open') call('openPath', el.querySelector('#sExport').value);
     if (act === 'showDb') call('showFile', db.dbFile);
     if (act === 'role') switchRole();
-    if (act === 'company') openCompany();
     if (act === 'export') exportBackup();
     if (act === 'import') importBackup();
     if (act === 'save') {
@@ -1233,10 +1253,12 @@ function openEmployerSettings() {
   };
 }
 
-async function openCompany() {
+// Home page card. Unsaved edits there are kept when the database changes (an employee submits): it is redrawn only when clean.
+let companyDirty = false;
+async function renderCompany(el) {
   const s = db.settings, h = structuredClone(s.holidays ?? { country: '', state: '', region: '', optional: [], given: [] });
-  const { el, close } = modal(`
-    <h2>Company rules</h2>
+  el.innerHTML = `
+    <div class="card-head"><h2>Company rules</h2></div>
     <h3>Holidays</h3>
     <p class="hint">Holidays fill working days with the day's contract hours (employees can still add hours). Public holidays always count; tick the other ones your company gives.</p>
     <div class="row3">
@@ -1258,7 +1280,7 @@ async function openCompany() {
     </div>
     <p class="hint">Past a limit, you and the employee are both warned (a Windows notification for the hard limit). You can exempt an employee in their profile.</p>
     <div class="err"></div>
-    <div class="modal-actions"><button class="btn" data-close>Cancel</button><button class="btn primary" data-act="save">Save</button></div>`, { wide: true });
+    <div class="modal-actions"><button class="btn primary" data-act="save">Save company rules</button></div>`;
   const sel = (id, map, value, none) => {
     el.querySelector(id).innerHTML = `<option value="">${none}</option>` + Object.entries(map).sort((a, b) => a[1].localeCompare(b[1]))
       .map(([k, v]) => `<option value="${esc(k)}"${k === value ? ' selected' : ''}>${esc(v)}</option>`).join('');
@@ -1276,7 +1298,8 @@ async function openCompany() {
     el.querySelector('#cGiven').innerHTML = h.given.map((g, i) => `<div class="row2 given" data-i="${i}"><input type="date" value="${esc(g.date)}" data-f="date"><div class="pathrow"><input value="${esc(g.name)}" placeholder="Name, e.g. Company anniversary" data-f="name" maxlength="100"><button type="button" class="btn sm" data-act="delGiven">Remove</button></div></div>`).join('');
   };
   const optional = () => [...el.querySelectorAll('#cList input:not([disabled])')].filter(b => b.checked).map(b => b.value);
-  el.addEventListener('change', async e => {
+  el.onchange = async e => {
+    companyDirty = true;
     const id = e.target.id;
     if (!['cCountry', 'cState', 'cRegion'].includes(id)) return;
     h.optional = optional();
@@ -1284,21 +1307,22 @@ async function openCompany() {
     if (id === 'cState') Object.assign(h, { state: e.target.value, region: '' });
     if (id === 'cRegion') h.region = e.target.value;
     await load();
-  });
-  el.addEventListener('input', e => {
+  };
+  el.oninput = e => {
+    companyDirty = true;
     const row = e.target.closest('.given');
     if (row) h.given[row.dataset.i][e.target.dataset.f] = e.target.value;
-  });
+  };
   el.onclick = async e => {
     const act = e.target.closest('[data-act]')?.dataset.act;
-    if (act === 'addGiven') { h.given.push({ date: L.today(), name: '' }); givenRows(); }
-    if (act === 'delGiven') { h.given.splice(Number(e.target.closest('.given').dataset.i), 1); givenRows(); }
+    if (act === 'addGiven') { companyDirty = true; h.given.push({ date: L.today(), name: '' }); givenRows(); }
+    if (act === 'delGiven') { companyDirty = true; h.given.splice(Number(e.target.closest('.given').dataset.i), 1); givenRows(); }
     if (act === 'save') {
       h.optional = optional();
       const r = await call('db:company', { holidays: h, vacationNoticeDays: Number(el.querySelector('#cNotice').value), debtSoft: el.querySelector('#cSoft').value, debtHard: el.querySelector('#cHard').value });
       if (r.error) return (el.querySelector('.err').textContent = r.error);
+      companyDirty = false;
       await reloadDb();
-      close();
       toast('Company rules saved', 'good');
     }
   };
@@ -1414,6 +1438,16 @@ function popover(anchor, html, { wide = false, at = null } = {}) {
   addEventListener('mousedown', outside, true);
   p.onkeydown = e => { if (e.key === 'Escape') close(); };
   return { el: p, close };
+}
+
+// Cut, Copy and Paste for the text field or the selected text under a right-click. Cut and Paste are Electron's own,
+// on the field focused again (the menu took the focus).
+function editItems(t) {
+  const f = t.closest('textarea, input:not([type=checkbox]):not([type=radio]):not([type=date])');
+  const text = f ? (f.selectionStart == null ? f.value : f.value.slice(f.selectionStart, f.selectionEnd)) : String(getSelection());
+  if (!f && !text) return [];
+  const editable = f && !f.readOnly && !f.disabled, run = act => () => { f.focus(); call('edit', act); };
+  return [['Cut', editable && run('cut'), 'Ctrl+X', !editable || !text], ['Copy', () => call('copy', text), 'Ctrl+C', !text], ['Paste', editable && run('paste'), 'Ctrl+V', !editable]];
 }
 
 // items: [label, action, hint?, disabled?] or '-' for a separator.

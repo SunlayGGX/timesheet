@@ -1,17 +1,17 @@
 # Timesheet
 
-**[Download for Windows (v0.2.4)](https://sunlayggx.github.io/timesheet/)**
+**[Download for Windows (v0.2.5)](https://sunlayggx.github.io/timesheet/)**
 
 Desktop app for weekly timesheets. You pick a role on each PC the first time the app opens.
 
-- **Employer** – hosts the database (`database.json`, in the database folder picked at setup; by default the app data folder, `%APPDATA%\Timesheet`). Add employees with their contract (weekly hours, working days, start date, yearly vacation and illness hours), and schedule contract changes, send each one their connection code, then review submitted days: **Approve** or **Return…** with a comment. Sets the company rules (holiday calendar, given days, vacation notice, hours debt limits), gives extra hours, and approves vacation requests.
+- **Employer** – hosts the database (`database.json`, in the database folder picked at setup; by default the app data folder, `%APPDATA%\Timesheet`). Opens on a **Home** page: timesheets and vacation requests to review, the employees, and the company rules. Each employee's weeks are on their own page (pick them at the top). Add employees with their contract (weekly hours, working days, start date, yearly vacation and illness hours), and schedule contract changes, send each one their connection code, then review submitted days: **Approve** or **Return…** with a comment. Sets the company rules (holiday calendar, given days, vacation notice, hours debt limits), gives extra hours, and approves vacation requests.
 - **Employee** – pastes the connection code, then logs hours per day (one line per task, with a justification) or uses the timer. Submits day by day or at the end of the week. Fills days with illness leave or free hours, requests vacation, and sees the leave left. Approvals, returns and vacation answers show up in the app and as a Windows notification.
 
 ## Install
 Run `Timesheet-<version>-x64.msi`. The wizard asks for:
 - the setup type: **Employer** or **Employee**;
-- who it is for: **Only for me** (installs in your user folder, no administrator rights; updates install with no Windows prompt) or **All users of this computer** (Program Files; Windows asks for administrator permission at install and at each update). The wizard suggests *Only for me* for an employee and *All users* for the employer, since only an all-users install can add the Windows Firewall rule employees need;
-- the install folder (the app), and whether to add a desktop shortcut; for an all-users Employer, the Windows Firewall rule;
+- who it is for: **Only for me** (installs in your user folder, no administrator rights; updates install with no Windows prompt) or **All users of this computer** (Program Files; Windows asks for administrator permission at install and at each update). The default is *All users*, in Program Files; it is also the only scope that can add the Windows Firewall rule an employer needs;
+- the install folder (the app; **Change…** opens the Windows folder dialog, and a `Timesheet` folder is always made inside the folder picked), and whether to add a desktop shortcut; for an all-users Employer, the Windows Firewall rule;
 - for an Employer, the **database folder**, which can be apart from the app folder (default: `%APPDATA%\Timesheet`). Pick a folder the employer's Windows account can write to (not Program Files). Changing it later (installer › **Change settings…**) moves the database and the server certificate there on the app's next start; the old files stay behind, renamed `*.moved-<time>`.
 
 A Start menu shortcut is always created (Windows needs it for the app's notifications).
@@ -20,8 +20,8 @@ Uninstall from **Settings › Apps** or **Programs and Features**. Uninstalling 
 
 Silent install (IT deployment). A silent install is for all users (run it elevated); `MSIINSTALLPERUSER=1` installs only for the current user, with no administrator rights. Updating a per-user copy silently also needs `MSIINSTALLPERUSER=1`:
 ```
-msiexec /i Timesheet-0.2.4-x64.msi /qn ROLE=employer
-msiexec /i Timesheet-0.2.4-x64.msi /qn ROLE=employee MSIINSTALLPERUSER=1 DESKTOP_SHORTCUT=""
+msiexec /i Timesheet-0.2.5-x64.msi /qn ROLE=employer
+msiexec /i Timesheet-0.2.5-x64.msi /qn ROLE=employee MSIINSTALLPERUSER=1 DESKTOP_SHORTCUT=""
 ```
 `INSTALLFOLDER="D:\Apps\Timesheet\"` picks the app folder; `DATAFOLDER="D:\TimesheetData\"` the employer's database folder (left out: each Windows user's `%APPDATA%\Timesheet`); `FIREWALL_RULE=""` skips the firewall rule (all-users employer only). An update always keeps the scope of the installed copy.
 
@@ -40,7 +40,7 @@ For maintainers: setup options are listed in `package.json` › `installerSettin
 **Submit through <day>** sends every open day up to the last one with hours (today at the latest; the whole week once it is over). Later days stay open and go with the next submission, so an employee can submit each evening. Each submitted day is rounded to the nearest 15 minutes (the difference goes on the day's last work line); days left open are rounded the same way once they are over. The employer approves the submitted days, or returns them with a comment; approved days are locked. A day can't hold more than 24 h, holidays and leave included.
 
 ## Contracts
-Each employee keeps every contract they had. **Employees › Edit › Change contract…** adds a new contract from a date (weekly hours, working days, yearly vacation and illness hours): the current one ends the day before. The change can be in the future (it shows as *Upcoming*) or in the past (those days are recalculated, approved ones included). A change can be removed; the first contract can't.
+Each employee keeps every contract they had. **Home › Employees › Edit › Change contract…** adds a new contract from a date (weekly hours, working days, yearly vacation and illness hours): the current one ends the day before. The change can be in the future (it shows as *Upcoming*) or in the past (those days are recalculated, approved ones included). A change can be removed; the first contract can't.
 Each day uses the contract in force that day: hours due and working days (a week where the contract changes owes part of each), the hours a holiday or a vacation day fills, the hours debt. Yearly vacation and illness hours are prorated: each contract counts for the share of the contract year it covers. The employee sees their contracts in Settings.
 The contract fields of the Edit dialog correct the contract in force today for its whole period, for typos rather than changes.
 
@@ -51,7 +51,7 @@ The employer can set a **warning** and a **hard** limit (company rules, in hours
 
 ## Holidays and leave
 - **Holidays**: the employer picks the country, state and region (offline calendars from [date-holidays](https://github.com/commenthol/date-holidays), data CC BY-SA 4.0). Public holidays always count; the other ones (optional, bank, observances) count when ticked. **Given days** are one-time days the employer adds. Both fill each working day with its share of the contract, shown with a "Holiday" or "Given day" tag; the employee can still add hours.
-- **Vacation** and **illness leave**: yearly hours from the contract, reset on the anniversary of the first contract start (prorated when the contract changes during the year). **Free hours** come only from the employer's **Give hours…** (Employees dialog: one, several or all employees, any bucket, optional expiry).
+- **Vacation** and **illness leave**: yearly hours from the contract, reset on the anniversary of the first contract start (prorated when the contract changes during the year). **Free hours** come only from the employer's **Give hours…** (Home › Employees: one, several or all employees, any bucket, optional expiry).
 - Right-click a day: **Fill with illness leave** / **Fill with free hours** completes the day to its contract share, within what is left. **Request vacation for this day/week…** needs the company's notice (default 14 days); the employer approves or refuses it in **To review**, and approval fills each working day of the range (holidays skipped) with vacation hours. Pending requests can be cancelled in Settings.
 - The employee is reminded once a day when the vacation left must be requested now to be taken before the reset.
 

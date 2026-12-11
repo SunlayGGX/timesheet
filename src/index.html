@@ -9,6 +9,7 @@
 <body>
 <header class="bar">
   <div class="brand"><span class="logo" id="logo"></span><span class="brand-name">Timesheet</span><span class="tag" id="roleTag" hidden>Employer</span></div>
+  <button id="homeBtn" class="btn home-btn" title="Home: reviews, employees, company rules" hidden></button>
   <select id="empPick" class="emp-pick" aria-label="Employee" hidden></select>
   <nav class="weeknav" aria-label="Week">
     <button id="prevBtn" class="icon-btn" title="Previous week (Alt+←)" aria-label="Previous week"></button>
@@ -22,10 +23,14 @@
   <button id="reviewBtn" class="btn" hidden></button>
   <div id="timer"></div>
   <button id="syncBtn" class="sync" hidden></button>
-  <button id="peopleBtn" class="icon-btn" title="Employees" aria-label="Employees" hidden></button>
   <button id="settingsBtn" class="icon-btn" title="Settings" aria-label="Settings"></button>
 </header>
 <main>
+  <section id="home" class="home" hidden>
+    <div class="card" id="homeReview"></div>
+    <div class="card" id="homePeople"></div>
+    <div class="card wide" id="homeCompany"></div>
+  </section>
   <div id="goalbar" class="card goalbar" hidden></div>
   <section id="summary" class="card summary"></section>
   <div id="banner"></div>
