@@ -1,7 +1,7 @@
 {
   "name": "timesheet",
   "productName": "Timesheet",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "Weekly timesheets with hours debt, a timer and employer approval",
   "author": "SunlayGGX",
   "private": true,

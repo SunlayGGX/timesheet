@@ -1,6 +1,6 @@
 # Timesheet
 
-**[Download for Windows (v0.4.0)](https://sunlayggx.github.io/timesheet/)**
+**[Download for Windows (v0.4.1)](https://sunlayggx.github.io/timesheet/)**
 
 Desktop app for weekly timesheets. You pick a role on each PC the first time the app opens.
 
@@ -20,8 +20,8 @@ Uninstall from **Settings › Apps** or **Programs and Features**. Uninstalling 
 
 Silent install (IT deployment). A silent install is for all users (run it elevated); `MSIINSTALLPERUSER=1` installs only for the current user, with no administrator rights. Updating a per-user copy silently also needs `MSIINSTALLPERUSER=1`:
 ```
-msiexec /i Timesheet-0.4.0-x64.msi /qn ROLE=employer
-msiexec /i Timesheet-0.4.0-x64.msi /qn ROLE=employee MSIINSTALLPERUSER=1 DESKTOP_SHORTCUT=""
+msiexec /i Timesheet-0.4.1-x64.msi /qn ROLE=employer
+msiexec /i Timesheet-0.4.1-x64.msi /qn ROLE=employee MSIINSTALLPERUSER=1 DESKTOP_SHORTCUT=""
 ```
 `INSTALLFOLDER="D:\Apps\Timesheet\"` picks the app folder; `DATAFOLDER="D:\TimesheetData\"` the employer's database folder (left out: each Windows user's `%APPDATA%\Timesheet`); `FIREWALL_RULE=""` skips the firewall rule (all-users employer only). An update always keeps the scope of the installed copy.
 
@@ -52,7 +52,7 @@ The employer can set a **warning** and a **hard** limit (company rules, in hours
 ## Holidays and leave
 - **Holidays**: the employer picks the country, state and region (offline calendars from [date-holidays](https://github.com/commenthol/date-holidays), data CC BY-SA 4.0). Public holidays always count; the other ones (optional, bank, observances) count when ticked. **Given days** are one-time days the employer adds. Both fill each working day with its share of the contract, shown with a "Holiday" or "Given day" tag; the employee can still add hours.
 - **Vacation** and **illness leave**: yearly hours from the contract, reset on the anniversary of the first contract start (prorated when the contract changes during the year). **Free hours** come only from the employer's **Give hours…** (Home › Employees: one, several or all employees, any bucket, optional expiry).
-- Right-click a day: **Fill with illness leave** / **Fill with free hours** completes the day to its contract share, within what is left. Illness leave and vacation are only for the company's weekdays (Monday to Friday unless the employer changes them in the company rules); hours can still be logged on the other days. **Request vacation for this day/week…** needs the company's notice (default 14 days), so it only shows on days far enough ahead; the employer approves or refuses it in **To review**, and approval fills each working day of the range (holidays skipped) with vacation hours. **Contract and vacation requests** (leave line under the week's hours) lists the requests, cancels pending ones and sends new ones.
+- Right-click a day: **Fill with illness leave** / **Fill with free hours** completes the day to its contract share, within what is left. Illness leave, free hours and vacation are only for the company's weekdays (Monday to Friday unless the employer changes them in the company rules); hours can still be logged on the other days. **Request vacation for this day/week…** needs the company's notice (default 14 days), so it only shows on days far enough ahead; the employer approves or refuses it in **To review**, and approval fills each working day of the range (holidays skipped) with vacation hours. **Contract and vacation requests** (leave line under the week's hours) lists the requests, cancels pending ones and sends new ones.
 - The employee is reminded once a day when the vacation left must be requested now to be taken before the reset.
 
 ## Goals

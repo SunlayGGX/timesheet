@@ -473,10 +473,10 @@ function dayMenu(e) {
   }
   items.push(['Day goal…', () => editGoal(d)]);
   if (!isEmployer()) {
-    const b = balancesOf(), work = L.isWorkingDay(p, d), weekDay = L.isWeekDay(company(), d); // illness and vacation: weekdays only
+    const b = balancesOf(), work = L.isWorkingDay(p, d), weekDay = L.isWeekDay(company(), d); // leave: weekdays only
     items.push('-',
       ['Fill with illness leave', () => fillLeave(d, 'illness'), `${fmtH(b.illness)} left`, !open || !work || !weekDay || b.illness <= 0],
-      ['Fill with free hours', () => fillLeave(d, 'free'), `${fmtH(b.free)} left`, !open || !work || b.free <= 0],
+      ['Fill with free hours', () => fillLeave(d, 'free'), `${fmtH(b.free)} left`, !open || !work || !weekDay || b.free <= 0],
       ...(d >= vacationEarliest() ? [['Request vacation for this day…', () => requestVacation(d, d), !weekDay && 'Weekdays only', !weekDay],
         ['Request vacation for this week…', () => requestVacation(ws, L.addDays(ws, 6)), !weekDay && 'Weekdays only', !weekDay]] : []));
   }
@@ -1410,7 +1410,7 @@ async function renderCompany(el) {
     <div id="cGiven"></div>
     <button type="button" class="btn sm" data-act="addGiven">${ico('plus')} Add a given day</button>
     <h3>Weekdays</h3>
-    <p class="hint">Illness leave and vacation can only be taken on these days. Employees can still log hours on the others.</p>
+    <p class="hint">Illness leave, free hours and vacation can only be taken on these days. Employees can still log hours on the others.</p>
     <div class="weekdays">${['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map((n, i) => `<label class="check"><input type="checkbox" data-wd="${i}"${s.weekDays.includes(i) ? ' checked' : ''}><span>${n}</span></label>`).join('')}</div>
     <h3>Vacation</h3>
     <label class="field"><span>Notice needed for a vacation request (days)</span><input id="cNotice" type="number" min="0" max="365" value="${s.vacationNoticeDays ?? 14}"></label>

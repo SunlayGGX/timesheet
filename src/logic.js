@@ -61,8 +61,8 @@
   const currentContract = (emp, now = today()) => contractAt(emp, now) ?? contracts(emp)[0];
   // A contract spreads its weekly hours over its first `workingDays` days of the week, from Monday.
   const isWorkingDay = (emp, d) => { const c = contractAt(emp, d); return !!c && (fromISO(d).getDay() + 6) % 7 < c.workingDays; };
-  // Company weekdays (0 = Monday), Monday to Friday unless the employer changed them: the only days illness leave and
-  // vacation can be taken. Employees can still log hours on the others.
+  // Company weekdays (0 = Monday), Monday to Friday unless the employer changed them: the only days illness leave, free
+  // hours and vacation can be taken. Employees can still log hours on the others.
   const isWeekDay = (company, d) => (company?.weekDays ?? [0, 1, 2, 3, 4]).includes((fromISO(d).getDay() + 6) % 7);
   const dailyShare = (emp, d) => { const c = contractAt(emp, d); return c ? Math.round((c.hours * 60) / c.workingDays) : 0; };
 

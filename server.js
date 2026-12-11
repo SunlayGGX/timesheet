@@ -114,6 +114,10 @@ function createServer(db, { key, cert }, { onChange = () => {}, holidays = () =>
       const old = L.normalizeWeek(weeks[ws] ?? { entries: [] }, ws);
       let sent;
       try { sent = L.cleanEntries(ws, body.entries); } catch (e) { return send(400, { error: e.message }); }
+      // Illness leave and free hours: company weekdays only. Lines already stored stay (the weekdays may have changed since).
+      const sig = e => `${e.id}|${e.date}|${e.minutes}|${e.kind}`, stored = new Set(old.entries.map(sig));
+      const offDay = sent.find(e => (e.kind === 'illness' || e.kind === 'free') && !L.isWeekDay(db.data.settings, e.date) && !stored.has(sig(e)));
+      if (offDay) return send(400, { error: `${L.KIND_LABEL[offDay.kind]} can only be taken on weekdays (${offDay.date}).` });
       const employers = e => L.dayApproved(old, e.date) || e.kind === 'vacation';
       const entries = [...old.entries.filter(employers), ...sent.filter(e => !employers(e))];
       const approvedSig = list => JSON.stringify(list.filter(e => L.dayApproved(old, e.date) && e.kind !== 'vacation').sort((a, b) => a.id.localeCompare(b.id)));

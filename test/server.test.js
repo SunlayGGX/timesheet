@@ -82,6 +82,13 @@ test('pull, push, day-by-day submission, merge rules, employer review', async t 
   const sick = { id: 'd', date: '2026-12-10', minutes: 9 * 60, note: '', kind: 'illness' };
   assert.match((await put({ entries: [mon, tue, sick] })).body.error, /Not enough illness leave/);
   assert.equal((await put({ entries: [mon, tue, { ...sick, minutes: 480 }] })).status, 200);
+  // leave on a company weekday only; a line stored before the weekdays changed stays
+  assert.match((await put({ entries: [mon, tue, { ...sick, minutes: 480 }, { ...sick, id: 'sat', date: '2026-12-12', minutes: 60 }] })).body.error, /Illness leave can only be taken on weekdays/);
+  assert.match((await put({ entries: [mon, tue, { ...sick, minutes: 480 }, { ...sick, id: 'sun', date: '2026-12-13', minutes: 60, kind: 'free' }] })).body.error, /Free hours can only be taken on weekdays/);
+  db.data.settings.weekDays = [0, 1, 2, 4]; // Thursday no longer a weekday
+  assert.equal((await put({ entries: [mon, tue, { ...sick, minutes: 480 }] })).status, 200);
+  assert.match((await put({ entries: [mon, tue, { ...sick, minutes: 240 }] })).body.error, /weekdays/);
+  delete db.data.settings.weekDays;
 
   // goals: each side edits its own part
   db.data.weeks.e1['2026-12-07'].goals = { week: { employer: 'Ship v2', employee: '' }, days: { '2026-12-10': { employer: 'Demo', employee: '' } } };
