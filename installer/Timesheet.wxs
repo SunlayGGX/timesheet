@@ -45,6 +45,11 @@
     <Property Id="PREV_ROLE"><RegistrySearch Id="PrevRole" Root="HKLM" Key="Software\Timesheet" Name="Role" Type="raw" /></Property>
     <Property Id="PREV_INSTALLDIR"><RegistrySearch Id="PrevInstallDir" Root="HKLM" Key="Software\Timesheet" Name="InstallDir" Type="raw" /></Property>
     <Property Id="PREV_DESKTOP"><RegistrySearch Id="PrevDesktop" Root="HKLM" Key="Software\Timesheet" Name="DesktopShortcut" Type="raw" /></Property>
+    <!-- Settings version of the installed copy (none before 0.2.1 = 1). Options added after it are the only ones an update asks
+         about, on NewSettingsDlg; with none, an update reuses every saved choice. -->
+    <Property Id="PREV_SETTINGS"><RegistrySearch Id="PrevSettings" Root="HKLM" Key="Software\Timesheet" Name="SettingsVersion" Type="raw" /></Property>
+    <SetProperty Action="DefaultPrevSettings" Id="PREV_SETTINGS" Value="1" After="AppSearch" Sequence="first" Condition="WIX_UPGRADE_DETECTED AND NOT PREV_SETTINGS" />
+    <SetProperty Action="SettingsChanged" Id="SETTINGS_CHANGED" Value="1" After="DefaultPrevSettings" Sequence="first" Condition="WIX_UPGRADE_DETECTED AND PREV_SETTINGS &lt; $(var.Settings)" />
     <Property Id="PREV_FIREWALL"><RegistrySearch Id="PrevFirewall" Root="HKLM" Key="Software\Timesheet" Name="FirewallChoice" Type="raw" /></Property>
     <SetProperty Action="RestoreRole" Id="ROLE" Value="[PREV_ROLE]" After="AppSearch" Sequence="first" Condition="NOT ROLE AND PREV_ROLE" />
     <SetProperty Action="DefaultRole" Id="ROLE" Value="employee" After="RestoreRole" Sequence="first" Condition="NOT ROLE" />
@@ -71,6 +76,7 @@
         <RegistryValue Root="HKLM" Key="Software\Timesheet" Name="Role" Type="string" Value="[ROLE]" />
         <RegistryValue Root="HKLM" Key="Software\Timesheet" Name="DesktopShortcut" Type="string" Value="[DESKTOP_STATE]" />
         <RegistryValue Root="HKLM" Key="Software\Timesheet" Name="FirewallChoice" Type="string" Value="[FIREWALL_STATE]" />
+        <RegistryValue Root="HKLM" Key="Software\Timesheet" Name="SettingsVersion" Type="string" Value="$(var.Settings)" />
         <!-- main.js reads this on first launch to skip the role screen -->
         <IniFile Id="SetupRole" Action="addLine" Directory="INSTALLFOLDER" Name="setup.ini" Section="Setup" Key="Role" Value="[ROLE]" />
         <RemoveFile Id="SetupIni" Directory="INSTALLFOLDER" Name="setup.ini" On="uninstall" />
@@ -142,10 +148,21 @@
       <Publish Dialog="ExitDialog" Control="Finish" Event="DoAction" Value="LaunchApplication" Order="998" Condition="WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 AND NOT Installed" />
       <Publish Dialog="ExitDialog" Control="Finish" Event="EndDialog" Value="Return" Order="999" />
 
+      <!-- Update over an installed version: one page (UpdateDlg) instead of the wizard; the saved choices are reused. -->
+      <InstallUISequence>
+        <Show Dialog="override WelcomeDlg" Before="ProgressDlg" Condition="(NOT Installed OR PATCH) AND NOT WIX_UPGRADE_DETECTED" />
+        <Show Dialog="UpdateDlg" Before="ProgressDlg" Condition="WIX_UPGRADE_DETECTED AND NOT Installed AND NOT SETTINGS_CHANGED" />
+        <Show Dialog="NewSettingsDlg" Before="ProgressDlg" Condition="WIX_UPGRADE_DETECTED AND NOT Installed AND SETTINGS_CHANGED" />
+      </InstallUISequence>
+      <DialogRef Id="WaitForCostingDlg" />
+      <DialogRef Id="OutOfDiskDlg" />
+      <Publish Dialog="UpdateDlg" Control="Change" Event="NewDialog" Value="RoleDlg" />
+
       <Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="RoleDlg" Condition="NOT Installed" />
       <Publish Dialog="WelcomeDlg" Control="Next" Event="NewDialog" Value="VerifyReadyDlg" Condition="Installed AND PATCH" />
 
-      <Publish Dialog="RoleDlg" Control="Back" Event="NewDialog" Value="WelcomeDlg" />
+      <Publish Dialog="RoleDlg" Control="Back" Event="NewDialog" Value="WelcomeDlg" Condition="NOT WIX_UPGRADE_DETECTED" />
+      <Publish Dialog="RoleDlg" Control="Back" Event="NewDialog" Value="UpdateDlg" Condition="WIX_UPGRADE_DETECTED" />
       <Publish Dialog="RoleDlg" Control="Next" Property="ROLE" Value="[WIZARD_ROLE]" Order="1" />
       <Publish Dialog="RoleDlg" Control="Next" Event="NewDialog" Value="InstallDirDlg" Order="2" />
 
@@ -192,6 +209,50 @@
         </Control>
       </Dialog>
 
+      <Dialog Id="UpdateDlg" Width="370" Height="270" Title="!(loc.InstallDirDlg_Title)">
+        <Control Id="BannerBitmap" Type="Bitmap" X="0" Y="0" Width="370" Height="44" TabSkip="no" Text="!(loc.InstallDirDlgBannerBitmap)" />
+        <Control Id="BannerLine" Type="Line" X="0" Y="44" Width="370" Height="0" />
+        <Control Id="Title" Type="Text" X="15" Y="6" Width="300" Height="15" Transparent="yes" NoPrefix="yes" Text="{\WixUI_Font_Title}Update [ProductName]" />
+        <Control Id="Description" Type="Text" X="25" Y="23" Width="320" Height="15" Transparent="yes" NoPrefix="yes" Text="[ProductName] is already installed. Setup will update it to version [ProductVersion]." />
+        <Control Id="Kept" Type="Text" X="25" Y="60" Width="320" Height="12" NoPrefix="yes" Text="Your settings are kept:" />
+        <Control Id="Role" Type="Text" X="35" Y="78" Width="310" Height="12" NoPrefix="yes" Text="Setup type: [ROLE_TEXT]" />
+        <Control Id="Folder" Type="Text" X="35" Y="92" Width="310" Height="24" NoPrefix="yes" Text="Folder: [INSTALLFOLDER]" />
+        <Control Id="Others" Type="Text" X="35" Y="118" Width="310" Height="12" NoPrefix="yes" Text="Shortcuts and the firewall rule stay as you chose them." />
+        <Control Id="Close" Type="Text" X="25" Y="146" Width="320" Height="36" NoPrefix="yes"
+                 Text="Timesheet closes during the update if it is open. Your timesheets and data are not touched." />
+        <Control Id="Change" Type="PushButton" X="25" Y="243" Width="100" Height="17" Text="&amp;Change settings..." />
+        <Control Id="BottomLine" Type="Line" X="0" Y="234" Width="370" Height="0" />
+        <Control Id="Update" Type="PushButton" ElevationShield="yes" X="212" Y="243" Width="80" Height="17" Default="yes" Text="&amp;Update">
+          <Publish Event="SpawnWaitDialog" Value="WaitForCostingDlg" Condition="CostingComplete = 1" />
+          <Publish Event="EndDialog" Value="Return" Condition="OutOfDiskSpace &lt;&gt; 1" />
+          <Publish Event="SpawnDialog" Value="OutOfDiskDlg" Condition="OutOfDiskSpace = 1" />
+        </Control>
+        <Control Id="Cancel" Type="PushButton" X="304" Y="243" Width="56" Height="17" Cancel="yes" Text="!(loc.WixUICancel)">
+          <Publish Event="SpawnDialog" Value="CancelDlg" />
+        </Control>
+      </Dialog>
+
+      <!-- Update that brings setup options: only those added since the installed settings version, all skipped versions
+           included. To add an option in settings version N: its control here with ShowCondition="PREV_SETTINGS &lt; N", the same
+           control on the fresh-install pages, and { "since": N, "options": ["Its name"] } in package.json installerSettings. -->
+      <Dialog Id="NewSettingsDlg" Width="370" Height="270" Title="!(loc.InstallDirDlg_Title)">
+        <Control Id="BannerBitmap" Type="Bitmap" X="0" Y="0" Width="370" Height="44" TabSkip="no" Text="!(loc.InstallDirDlgBannerBitmap)" />
+        <Control Id="BannerLine" Type="Line" X="0" Y="44" Width="370" Height="0" />
+        <Control Id="Title" Type="Text" X="15" Y="6" Width="300" Height="15" Transparent="yes" NoPrefix="yes" Text="{\WixUI_Font_Title}New options in this update" />
+        <Control Id="Description" Type="Text" X="25" Y="23" Width="320" Height="15" Transparent="yes" NoPrefix="yes" Text="[ProductName] [ProductVersion] adds the options below. Everything else you chose is kept." />
+        <Control Id="Kept" Type="Text" X="25" Y="200" Width="320" Height="24" NoPrefix="yes"
+                 Text="Timesheet closes during the update and reopens after. Cancel leaves your current version as it is." />
+        <Control Id="BottomLine" Type="Line" X="0" Y="234" Width="370" Height="0" />
+        <Control Id="Update" Type="PushButton" ElevationShield="yes" X="212" Y="243" Width="80" Height="17" Default="yes" Text="&amp;Update">
+          <Publish Event="SpawnWaitDialog" Value="WaitForCostingDlg" Condition="CostingComplete = 1" />
+          <Publish Event="EndDialog" Value="Return" Condition="OutOfDiskSpace &lt;&gt; 1" />
+          <Publish Event="SpawnDialog" Value="OutOfDiskDlg" Condition="OutOfDiskSpace = 1" />
+        </Control>
+        <Control Id="Cancel" Type="PushButton" X="304" Y="243" Width="56" Height="17" Cancel="yes" Text="!(loc.WixUICancel)">
+          <Publish Event="SpawnDialog" Value="CancelDlg" />
+        </Control>
+      </Dialog>
+
       <Dialog Id="OptionsDlg" Width="370" Height="270" Title="!(loc.InstallDirDlg_Title)">
         <Control Id="BannerBitmap" Type="Bitmap" X="0" Y="0" Width="370" Height="44" TabSkip="no" Text="!(loc.InstallDirDlgBannerBitmap)" />
         <Control Id="BannerLine" Type="Line" X="0" Y="44" Width="370" Height="0" />
@@ -213,6 +274,8 @@
       </Dialog>
     </UI>
 
+    <SetProperty Action="RoleTextEmployer" Id="ROLE_TEXT" Value="Employer" After="DefaultRole" Sequence="ui" Condition='ROLE = "employer"' />
+    <SetProperty Action="RoleTextEmployee" Id="ROLE_TEXT" Value="Employee" After="DefaultRole" Sequence="ui" Condition='ROLE &lt;&gt; "employer"' />
     <UIRef Id="WixUI_Common" />
     <UIRef Id="WixUI_ErrorProgressText" /> <!-- readable progress lines ("Copying new files: app.asar") instead of raw templates -->
   </Fragment>

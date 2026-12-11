@@ -1,6 +1,6 @@
 # Timesheet
 
-**[Download for Windows (v0.2.0)](https://sunlayggx.github.io/timesheet/)**
+**[Download for Windows (v0.2.1)](https://sunlayggx.github.io/timesheet/)**
 
 Desktop app for weekly timesheets. You pick a role on each PC the first time the app opens.
 
@@ -10,12 +10,12 @@ Desktop app for weekly timesheets. You pick a role on each PC the first time the
 ## Install
 Run `Timesheet-<version>-x64.msi`. The wizard asks for the setup type (**Employer** or **Employee**), the install folder and whether to add a desktop shortcut; for Employer it can also add a Windows Firewall rule so employees can connect. A Start menu shortcut is always created (Windows needs it for the app's notifications).
 
-Uninstall from **Settings › Apps** or **Programs and Features**. Uninstalling keeps your data (`%APPDATA%\Timesheet`, including the employer's `database.json`), so reinstalling picks up where you left off. Installing a newer version replaces the old one and keeps your earlier choices.
+Uninstall from **Settings › Apps** or **Programs and Features**. Uninstalling keeps your data (`%APPDATA%\Timesheet`, including the employer's `database.json`), so reinstalling picks up where you left off. Running a newer installer over an installed version shows a single **Update** page: the setup type, folder, shortcuts and firewall choice are kept (**Change settings…** opens the full wizard).
 
 Silent install (IT deployment):
 ```
-msiexec /i Timesheet-0.2.0-x64.msi /qn ROLE=employer
-msiexec /i Timesheet-0.2.0-x64.msi /qn ROLE=employee INSTALLFOLDER="D:\Apps\Timesheet\" DESKTOP_SHORTCUT=""
+msiexec /i Timesheet-0.2.1-x64.msi /qn ROLE=employer
+msiexec /i Timesheet-0.2.1-x64.msi /qn ROLE=employee INSTALLFOLDER="D:\Apps\Timesheet\" DESKTOP_SHORTCUT=""
 ```
 `FIREWALL_RULE=""` skips the firewall rule.
 
@@ -23,7 +23,12 @@ msiexec /i Timesheet-0.2.0-x64.msi /qn ROLE=employee INSTALLFOLDER="D:\Apps\Time
 The week summary shows the hours left to complete the week and, during the week, whether the employee is ahead or behind schedule: the weekly hours are spread evenly over the employee's working days (set by the employer, 1 to 7, counted from Monday; 5 = Monday to Friday), and the target runs to the end of today.
 
 ## Updates
-Settings › Updates › **Check for updates** compares the installed version with the latest GitHub release and offers its installer. Installing it upgrades in place and keeps your data and setup choices.
+Settings › Updates › **Check for updates** compares the installed version with the latest GitHub release.
+- **Usual case:** **Install update** downloads the installer, checks it against the release's `latest.json` (SHA-256), and installs it with no wizard. Windows asks for permission once; Timesheet then closes, updates and reopens, and says how it went. Declining the permission prompt changes nothing.
+- **An update that adds setup options:** the app warns that it won't be a silent restart and lists the options added since the installed version, every skipped version included. The installer opens on those options only; all earlier choices are kept. Cancelling it at any point leaves the installed version as it was.
+- Releases before 0.2.1 have no `latest.json`: the app only offers their download link.
+
+For maintainers: setup options are listed in `package.json` › `installerSettings`, each with the settings version that introduced it (`since`). Adding an option means a new `since`, its control on the installer's NewSettingsDlg page (shown when the installed settings version is lower) and on the fresh-install pages. `npm run dist` writes `dist/latest.json`; upload it to the release next to the MSI.
 
 ## Submitting day by day
 **Submit through <day>** sends every open day up to the last one with hours (today at the latest; the whole week once it is over). Later days stay open and go with the next submission, so an employee can submit each evening. Each submitted day is rounded to the nearest 15 minutes (the difference goes on the day's last work line); days left open are rounded the same way once they are over. The employer approves the submitted days, or returns them with a comment; approved days are locked. A day can't hold more than 24 h, holidays and leave included.

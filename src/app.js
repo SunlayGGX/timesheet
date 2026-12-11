@@ -78,6 +78,9 @@ const goWeek = n => { ws = L.addDays(ws, n); render(); };
   bindGrid();
   local = await call('local:get');
   if (local.role) start(); else chooseRole();
+  const updated = await call('update:result'); // started again after an update
+  if (updated) toast(updated.message, updated.ok ? 'good' : 'bad', 10000);
+  window.api.onUpdateDone(r => { toast(r.message, r.ok ? 'good' : 'bad', 10000); const m = $('.update-msg'); if (m) m.textContent = ''; }); // update cancelled while open
 })();
 
 async function start() {
@@ -875,18 +878,36 @@ function pickTheme(e) {
   for (const x of b.parentElement.children) x.setAttribute('aria-checked', x === b);
 }
 
-// Settings block shared by both roles: check GitHub for a newer release and offer its installer.
+// Settings block shared by both roles: check GitHub for a newer release and install it.
 const updateBlock = () => `<h3>Updates</h3><div class="update-row"><button class="btn sm" data-act="update">Check for updates</button><span class="update-msg muted"></span></div>`;
+let updateInfo = null;
 async function updateClick(e, el) {
   const act = e.target.closest('[data-act]')?.dataset.act;
+  const msg = () => el.querySelector('.update-msg') ?? $('#toasts'); // the settings dialog may be replaced by a confirmation
   if (act === 'getUpdate') return call('update:open');
+  if (act === 'installUpdate') return installUpdate(msg);
   if (act !== 'update') return;
-  const msg = el.querySelector('.update-msg');
-  msg.textContent = 'Checking…';
-  const r = await call('update:check');
-  msg.innerHTML = r.error ? esc(r.error) : r.newer
-    ? `Version ${esc(r.latest)} is available (you have ${esc(r.current)}). <button class="btn link" data-act="getUpdate">Download the installer</button>`
-    : `You have the latest version (${esc(r.current)}).`;
+  msg().textContent = 'Checking…';
+  const r = (updateInfo = await call('update:check'));
+  msg().innerHTML = r.error ? esc(r.error) : !r.newer ? `You have the latest version (${esc(r.current)}).`
+    : r.mode === 'download' ? `Version ${esc(r.latest)} is available (you have ${esc(r.current)}). <button class="btn link" data-act="getUpdate">Download the installer</button>`
+    : `Version ${esc(r.latest)} is available (you have ${esc(r.current)}). <button class="btn link" data-act="installUpdate">Install update</button>
+       <span class="hint">${r.mode === 'silent' ? 'Windows asks for permission once; Timesheet then closes, updates and reopens by itself.' : 'This update adds setup options.'}</span>`;
+}
+
+async function installUpdate(msg) {
+  const r = updateInfo;
+  if (r.mode === 'wizard' && !await confirmModal(`Update to ${esc(r.latest)}?`, `
+    <p><b>This update won't be a silent restart.</b> It adds setup options since your version:</p>
+    <ul>${r.options.map(o => `<li>${esc(o)}</li>`).join('')}</ul>
+    <p class="muted">The installer opens on these options only; everything else you chose is kept. Timesheet closes when the update installs and reopens after. Cancelling the installer leaves your current version as it is.</p>`, 'Open the installer')) return;
+  const status = text => { const m = msg(); if (m.id !== 'toasts') m.textContent = text; };
+  window.api.onUpdateProgress(pct => status(pct >= 0 ? `Downloading… ${pct}%` : 'Downloading…'));
+  status('Downloading…');
+  const res = await call('update:install');
+  if (res.error) { status(''); return toast(res.error, 'bad', 8000); }
+  if (res.opened) { status('Installer opened.'); return toast('Installer opened: Timesheet closes when the update installs.', 'good', 6000); }
+  status('Installing… Allow the change when Windows asks; Timesheet then closes, updates and reopens.');
 }
 
 function openEmployeeSettings() {

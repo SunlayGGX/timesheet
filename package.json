@@ -1,11 +1,14 @@
 {
   "name": "timesheet",
   "productName": "Timesheet",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Weekly timesheets with hours debt, a timer and employer approval",
   "author": "SunlayGGX",
   "private": true,
   "main": "main.js",
+  "installerSettings": [
+    { "since": 1, "options": ["Setup type", "Install folder", "Desktop shortcut", "Firewall rule"] }
+  ],
   "scripts": {
     "start": "electron .",
     "test": "node --test",
@@ -19,6 +22,7 @@
       "preload.js",
       "server.js",
       "backup.js",
+      "update.js",
       "src/**"
     ],
     "win": {

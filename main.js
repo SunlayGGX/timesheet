@@ -7,6 +7,8 @@ const L = require('./src/logic');
 const Holidays = require('date-holidays');
 const { createServer, review, reviewRequest, adapters, publicAddress, makeCertificate, certFingerprint, employerRequest, unreachable } = require('./server');
 const { exportBackup, readBackup } = require('./backup');
+const U = require('./update');
+const { spawn } = require('node:child_process');
 // A computer name often resolves to an IPv6 link-local address first, which Node can't use (it drops the zone): try IPv4 first.
 require('node:dns').setDefaultResultOrder('ipv4first');
 
@@ -178,21 +180,88 @@ handle('showFile', p => shell.showItemInFolder(p));
 handle('copy', text => clipboard.writeText(text));
 handle('relaunch', () => { app.relaunch(); app.exit(0); });
 
-// Check for updates: compare this build with the latest GitHub release. Only the release link it found can be opened.
-let updateUrl = null;
+// Updates: the latest GitHub release and its latest.json (update.js). Releases without latest.json (before 0.2.1) can
+// only be downloaded from their page. TIMESHEET_UPDATE_DIR: a folder with latest.json and the MSI, for testing.
+const UPDATE_DIR = path.join(app.getPath('temp'), 'Timesheet-update');
+const OWN_SETTINGS = U.settingsVersion(require('./package.json').installerSettings);
+let update = null; // { latest, mode, msiUrl | msiFile, sha256, page }
 handle('update:check', async () => {
   try {
-    const r = await fetch('https://api.github.com/repos/SunlayGGX/timesheet/releases/latest',
-      { headers: { accept: 'application/vnd.github+json', 'user-agent': 'Timesheet' }, signal: AbortSignal.timeout(8000) });
-    if (!r.ok) return { error: `Could not check for updates (GitHub answered ${r.status}).` };
-    const rel = await r.json(), latest = String(rel.tag_name ?? '').replace(/^v/, ''), current = app.getVersion();
-    updateUrl = rel.assets?.find(a => a.name.endsWith('.msi'))?.browser_download_url ?? rel.html_url;
-    return { current, latest, newer: L.isNewer(latest, current) };
+    let info, msiUrl, msiFile, page = null;
+    if (process.env.TIMESHEET_UPDATE_DIR) {
+      info = JSON.parse(fs.readFileSync(path.join(process.env.TIMESHEET_UPDATE_DIR, 'latest.json'), 'utf8'));
+      msiFile = path.join(process.env.TIMESHEET_UPDATE_DIR, info.msi);
+    } else {
+      const r = await fetch('https://api.github.com/repos/SunlayGGX/timesheet/releases/latest',
+        { headers: { accept: 'application/vnd.github+json', 'user-agent': 'Timesheet' }, signal: AbortSignal.timeout(8000) });
+      if (!r.ok) return { error: `Could not check for updates (GitHub answered ${r.status}).` };
+      const rel = await r.json(), asset = name => rel.assets?.find(a => a.name === name)?.browser_download_url;
+      page = rel.assets?.find(a => a.name.endsWith('.msi'))?.browser_download_url ?? rel.html_url;
+      const meta = asset('latest.json');
+      info = meta ? await (await fetch(meta, { signal: AbortSignal.timeout(8000) })).json() : { version: String(rel.tag_name ?? '').replace(/^v/, '') };
+      msiUrl = info.msi && asset(info.msi);
+    }
+    const current = app.getVersion(), newer = L.isNewer(info.version, current);
+    const options = U.newOptions(OWN_SETTINGS, info.installerSettings ?? []);
+    const mode = !(msiUrl || msiFile) || !/^[0-9a-f]{64}$/.test(info.sha256 ?? '') ? 'download' : options.length ? 'wizard' : 'silent';
+    update = newer ? { latest: info.version, mode, msiUrl, msiFile, sha256: info.sha256, page } : null;
+    return { current, latest: info.version, newer, mode, options };
   } catch {
     return { error: 'Could not reach GitHub. Check the internet connection and try again.' };
   }
 });
-handle('update:open', () => updateUrl?.startsWith('https://github.com/') && shell.openExternal(updateUrl));
+handle('update:open', () => update?.page?.startsWith('https://github.com/') && shell.openExternal(update.page));
+
+// Downloads the MSI, checks it against latest.json, then either installs it silently and restarts, or opens the installer
+// on its new-options page. Either way the installer closes the app itself when it starts copying files, so declining
+// Windows' permission prompt leaves the app open.
+handle('update:install', async () => {
+  if (!update || update.mode === 'download') return { error: 'Check for updates first.' };
+  const file = path.join(UPDATE_DIR, `Timesheet-${update.latest}-x64.msi`), log = path.join(UPDATE_DIR, 'install.log');
+  try {
+    fs.mkdirSync(UPDATE_DIR, { recursive: true });
+    const hash = crypto.createHash('sha256'), out = fs.createWriteStream(file);
+    if (update.msiFile) {
+      for await (const chunk of fs.createReadStream(update.msiFile)) { hash.update(chunk); out.write(chunk); }
+    } else {
+      if (!update.msiUrl.startsWith('https://github.com/')) throw new Error('Unexpected download address');
+      const res = await fetch(update.msiUrl, { signal: AbortSignal.timeout(15 * 60000) });
+      if (!res.ok) throw new Error(`GitHub answered ${res.status}`);
+      const size = Number(res.headers.get('content-length')) || 0;
+      let got = 0, shown = -1;
+      for await (const chunk of res.body) {
+        hash.update(chunk);
+        if (!out.write(chunk)) await new Promise(r => out.once('drain', r));
+        got += chunk.length;
+        const pct = size ? Math.floor((got / size) * 100) : -1;
+        if (pct !== shown) send('update-progress', (shown = pct));
+      }
+    }
+    await new Promise((resolve, reject) => out.end(err => (err ? reject(err) : resolve())));
+    if (hash.digest('hex') !== update.sha256) throw new Error('the downloaded file is damaged');
+  } catch (e) {
+    fs.rmSync(file, { force: true });
+    return { error: `Could not download the update: ${e.message}. Try again later.` };
+  }
+  if (update.mode === 'wizard') {
+    spawn('msiexec.exe', ['/i', file], { detached: true, stdio: 'ignore' }).unref();
+    return { opened: true };
+  }
+  const script = U.installScript({ msi: file, exe: process.execPath, log });
+  spawn('powershell.exe', U.launchArgs(script), { stdio: 'ignore', windowsHide: true });
+  return { installing: true };
+});
+
+// The update script starts Timesheet with --update-result=<code>: a new instance after the install, or this one (via
+// second-instance) when the update was cancelled. Tell the user how it went, once, and remove the downloaded installer.
+const updateResult = argv => {
+  const code = argv.find(a => a.startsWith('--update-result='))?.split('=')[1];
+  if (!code) return null;
+  const r = U.resultMessage(code, app.getVersion(), path.join(UPDATE_DIR, 'install.log'));
+  if (r.ok) fs.rmSync(UPDATE_DIR, { recursive: true, force: true });
+  return r;
+};
+handle('update:result', () => updateResult(process.argv));
 
 // Employee: talk to the employer's server
 handle('remote', async (method, route, body, creds = local.data.server) => {
@@ -401,7 +470,7 @@ handle('db:import', (file, key, apply) => {
 
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
-  app.on('second-instance', () => { if (win?.isMinimized()) win.restore(); win?.focus(); });
+  app.on('second-instance', (_e, argv) => { if (win?.isMinimized()) win.restore(); win?.focus(); const r = updateResult(argv); if (r) send('update-done', r); });
   app.whenReady().then(() => {
     local = store('local.json', { role: null, server: null, cache: { employee: null, weeks: {} }, dirty: {}, timer: null });
     if (!local.data.role) { // role picked in the MSI installer (setup.ini next to the exe) skips the first-run role screen
