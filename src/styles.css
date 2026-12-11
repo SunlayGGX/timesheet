@@ -409,3 +409,4 @@ label.check { margin-top: 12px; }
 .given .pathrow input { color: inherit; background: var(--input); }
 .keybox { font: 13px "Cascadia Mono", Consolas, monospace !important; color: var(--text) !important; }
 .dialog .banner { margin-top: 14px; }
+.welcome-update { margin-top: 18px; padding-top: 4px; border-top: 1px solid var(--line-soft); text-align: left; }

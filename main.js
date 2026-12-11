@@ -186,7 +186,10 @@ const UPDATE_DIR = path.join(app.getPath('temp'), 'Timesheet-update');
 const OWN_SETTINGS = U.settingsVersion(require('./package.json').installerSettings);
 // Install scope written by the installer next to the exe (Scope=perUser|perMachine; none before 0.2.2 = per-machine).
 const setupIni = () => { try { return fs.readFileSync(path.join(path.dirname(process.execPath), 'setup.ini'), 'utf8'); } catch { return ''; } };
-const PER_USER = /^Scope=perUser\s*$/mi.test(setupIni());
+const scopeIni = /^Scope=(perUser|perMachine)\s*$/mi.exec(setupIni())?.[1];
+// No Scope line (setup.ini lost): a copy under the user's own folder can only be a per-user install.
+const PER_USER = scopeIni ? scopeIni === 'perUser'
+  : path.resolve(process.execPath).toLowerCase().startsWith(path.resolve(os.homedir()).toLowerCase() + path.sep);
 let update = null; // { latest, mode, msiUrl | msiFile, sha256, page }
 handle('update:check', async () => {
   try {

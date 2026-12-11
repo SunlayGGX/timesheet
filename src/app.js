@@ -827,10 +827,10 @@ function openConnect(first) {
       <label class="field"><span>Connection code</span><input id="code" spellcheck="false" autocomplete="off" autofocus></label>
       <div class="err"></div>
       <div class="modal-actions">
-        ${first ? '<button type="button" class="btn link" data-act="role">I\'m the employer</button><span class="spacer"></span>' : '<button type="button" class="btn" data-close>Cancel</button>'}
+        ${first ? '<button type="button" class="btn link" data-act="role">I\'m the employer</button><span class="spacer"></span><button type="button" class="btn" data-close>Later</button>' : '<button type="button" class="btn" data-close>Cancel</button>'}
         <button class="btn primary" id="connBtn">Connect</button>
       </div>
-    </form>`, { locked: first });
+    </form>`); // never locked: Settings (updates, theme) stay reachable before connecting
   el.querySelector('[data-act=role]')?.addEventListener('click', switchRole);
   el.querySelector('form').onsubmit = async e => {
     e.preventDefault();
@@ -1345,10 +1345,15 @@ function chooseRole() {
         <button class="role" data-role="employee">${ico('clock')}<b>I'm an employee</b><span>Log my hours, run the timer and send weekly timesheets to my employer.</span></button>
         <button class="role" data-role="employer">${ico('users')}<b>I'm the employer</b><span>Host the database, set contracts, review and approve timesheets.</span></button>
       </div>
+      <div class="welcome-update">${updateBlock()}</div>
     </div>`, { locked: true, wide: true });
   el.onclick = async e => {
     const role = e.target.closest('[data-role]')?.dataset.role;
-    if (!role) return;
+    if (!role) {
+      await updateClick(e, el);
+      if (!local.role && $('#modal').hidden) chooseRole(); // the update's confirmation replaced this screen and was cancelled
+      return;
+    }
     local.role = role;
     await saveLocal();
     close();
