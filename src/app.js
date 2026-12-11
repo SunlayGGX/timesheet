@@ -268,7 +268,7 @@ function renderGrid() {
     const rows = doc.entries.filter(e => e.date === d && (e.minutes || e.note.trim() || e.kind || e.id === focus?.id));
     const lines = [
       ...dayAuto.map(e => [` data-auto="${esc(e.id)}"`, readLine(e, false)]),
-      ...rows.map(e => [` data-id="${esc(e.id)}"`, open && !e.kind ? editLine(e) : readLine(e, open && e.kind !== 'vacation')]),
+      ...rows.map(e => [` data-id="${esc(e.id)}"${timing(e) ? ' class="timing"' : ''}`, open && !e.kind ? editLine(e) : readLine(e, open && e.kind !== 'vacation')]),
     ];
     if (open) lines.push([' class="ghost"', GHOST()]);
     if (!lines.length) lines.push(['', '<td class="ro r muted">—</td><td class="ro"></td><td></td>']);
@@ -295,7 +295,9 @@ function renderGrid() {
     el?.setSelectionRange(...focus.sel);
   }
 }
-const editLine = e => `<td><input class="cell hours" data-col="h" value="${L.fmt(e.minutes)}" aria-label="Hours"></td><td>${NOTE(e.note)}</td><td>${DEL()}</td>`;
+const editLine = e => (timing(e)
+  ? `<td><input class="cell hours" data-col="h" value="${L.fmt(timerMinutes())}" aria-label="Hours, counted by the timer" readonly title="Counted by the timer: stop it to change this time"></td><td>${NOTE(e.note)}</td><td></td>`
+  : `<td><input class="cell hours" data-col="h" value="${L.fmt(e.minutes)}" aria-label="Hours"></td><td>${NOTE(e.note)}</td><td>${DEL()}</td>`);
 const kindTag = e => (e.kind ? `<span class="kind k-${e.kind}">${L.KIND_LABEL[e.kind]}</span>` : '');
 function readLine(e, erasable) {
   const label = L.KIND_LABEL[e.kind] ?? '', text = label && e.note.startsWith(label) ? e.note.slice(label.length).replace(/^ — /, '') : e.note;
@@ -409,6 +411,7 @@ function focusDay(d, dir, col) {
 function eraseLine(id, col) {
   const doc = ensureWeek(), e = doc.entries.find(x => x.id === id);
   if (!e || !dayOpen(e.date) || e.kind === 'vacation') return;
+  if (timing(e)) return toast('The timer is counting this line. Stop it first.', 'warn');
   checkpoint();
   doc.entries = doc.entries.filter(x => x !== e);
   markDirty(ws);
@@ -417,6 +420,7 @@ function eraseLine(id, col) {
 }
 
 function pasteLine(d, target) {
+  if (target && timing(target)) return toast('The timer is counting this line. Stop it first.', 'warn');
   const room = L.DAY_MAX - L.dayTotal(weekLines(), d) + (target?.minutes ?? 0);
   if (clip.minutes > room) return toast('That would put more than 24 h on this day.', 'bad');
   checkpoint();
@@ -451,6 +455,7 @@ function dayMenu(e) {
     if (entry) items.push(['Copy line', () => { clip = { minutes: entry.minutes, note: entry.note }; toast('Line copied'); }]);
     if (clip && open && (tr?.classList.contains('ghost') || (entry && !entry.kind))) items.push(['Paste line', () => pasteLine(d, entry)]);
     if (entry && open && !entry.auto && entry.kind !== 'vacation') items.push(['Erase line', () => eraseLine(entry.id), key('eraseLine')]);
+    if (entry && open && !entry.kind && d === L.today()) items.push(['Resume timer on this task', () => resumeTimer(entry)]);
     if (items.length) items.push('-');
   }
   items.push(['Day goal…', () => editGoal(d)]);
@@ -729,11 +734,23 @@ function recallWeek() {
 function renderTimer() {
   const t = local.timer, p = t?.pausedAt;
   $('#timer').innerHTML = t
-    ? `<div class="timer running${p ? ' paused' : ''}" title="${esc(t.note)}"><span class="rec"></span><span class="t-note">${esc(t.note)}</span><b class="t-time" id="tTime">${elapsed(t)}</b><button class="stop pause" id="pauseBtn" title="${p ? 'Resume' : 'Pause'}${keyHint('pause')}" aria-label="${p ? 'Resume timer' : 'Pause timer'}">${ico(p ? 'play' : 'pause')}</button><button class="stop" id="stopBtn" title="Stop and add to ${day(t.date, { weekday: 'long' })}" aria-label="Stop timer">${ico('stop')}</button></div>`
+    ? `<div class="timer running${p ? ' paused' : ''}" title="${esc(t.note)}"><span class="rec"></span><span class="t-note">${esc(t.note)}</span><b class="t-time" id="tTime">${elapsed(t)}</b><button class="stop pause" id="pauseBtn" title="${p ? 'Resume' : 'Pause'}${keyHint('pause')}" aria-label="${p ? 'Resume timer' : 'Pause timer'}">${ico(p ? 'play' : 'pause')}</button><button class="stop" id="stopBtn" title="${t.lineId ? 'Stop and update the line' : `Stop and add to ${day(t.date, { weekday: 'long' })}`}" aria-label="Stop timer">${ico('stop')}</button></div>`
     : `<button class="btn timer-start" id="startBtn"${profile() ? '' : ' disabled'}>${ico('play')}<span class="lbl">Start timer</span></button>`;
   $('#startBtn')?.addEventListener('click', e => openTimerPop(e.currentTarget));
   $('#pauseBtn')?.addEventListener('click', pauseTimer);
   $('#stopBtn')?.addEventListener('click', stopTimer);
+}
+
+// The line a resumed timer counts on: its time is locked until the timer stops and writes the total back.
+const timing = e => !!local.timer?.lineId && local.timer.lineId === e.id;
+const timerMinutes = () => Math.floor(L.timerMs(local.timer) / 60000);
+
+function resumeTimer(entry) {
+  if (local.timer) return toast('Stop the timer on what you were doing before resuming another task.', 'bad', 5000);
+  local.timer = { start: Date.now() - entry.minutes * 60000, date: entry.date, note: entry.note, lineId: entry.id };
+  saveLocal();
+  render();
+  tick();
 }
 
 function pauseTimer() {
@@ -754,6 +771,8 @@ function elapsed(t) {
 function tick() {
   const t = local.timer, el = $('#tTime');
   if (t && el) el.textContent = elapsed(t);
+  const line = $('#grid tr.timing [data-col="h"]');
+  if (t && line) line.value = L.fmt(timerMinutes());
   document.title = t ? `${t.pausedAt ? '❚❚' : '●'} ${elapsed(t).slice(0, -3)} · ${t.note} — Timesheet` : 'Timesheet';
   if (L.today() !== lastDay) { // midnight: yesterday is closed
     lastDay = L.today();
@@ -786,22 +805,25 @@ function openTimerPop(anchor) {
 }
 
 function stopTimer() {
-  const t = local.timer, w = L.mondayOf(t.date);
+  const t = local.timer, w = L.mondayOf(t.date), line = t.lineId && local.cache.weeks[w]?.entries.find(x => x.id === t.lineId);
   local.timer = null;
   renderTimer();
   tick();
   // shortcut: a session crossing midnight is booked entirely on the day it started; split it if that matters.
-  const room = L.DAY_MAX - L.dayTotal(L.lines(profile(), w, local.cache.weeks[w], hol()), t.date);
+  const room = L.DAY_MAX - L.dayTotal(L.lines(profile(), w, local.cache.weeks[w], hol()), t.date) + (line?.minutes ?? 0);
   const minutes = Math.min(room, Math.round(L.timerMs(t) / 60000));
-  if (minutes < 1) { saveLocal(); return toast(room < 1 ? 'That day already has 24 h — nothing recorded.' : 'Less than a minute — nothing recorded.'); }
-  checkpoint(w);
-  const entry = { id: crypto.randomUUID(), date: t.date, minutes, note: t.note };
-  ensureWeek(w).entries.push(entry);
-  markDirty(w);
+  if (minutes < 1 && !line) { saveLocal(); return toast(room < 1 ? 'That day already has 24 h — nothing recorded.' : 'Less than a minute — nothing recorded.'); }
+  let entry = line; // a resumed line gets the timer's total; a line erased meanwhile (undo) comes back as a new one
+  if (!line || line.minutes !== minutes) {
+    checkpoint(w);
+    if (line) line.minutes = minutes;
+    else ensureWeek(w).entries.push(entry = { id: crypto.randomUUID(), date: t.date, minutes, note: t.note });
+    markDirty(w);
+  } else saveLocal();
   ws = w;
   render();
   document.querySelector(`tr[data-id="${entry.id}"]`)?.classList.add('flash');
-  toast(`${fmtH(minutes)} added to ${day(t.date, { weekday: 'long' })}`, 'good');
+  toast(line ? `Line updated: ${fmtH(minutes)} on ${day(t.date, { weekday: 'long' })}` : `${fmtH(minutes)} added to ${day(t.date, { weekday: 'long' })}`, 'good');
 }
 
 /* ---------- employee: leave ---------- */
@@ -1507,15 +1529,15 @@ function promptModal(title, label, okLabel, value = '', max = 2000) {
 }
 
 // Anchored under an element, or at a point (context menus).
-function popover(anchor, html, { wide = false, at = null } = {}) {
+function popover(anchor, html, { wide = false } = {}) {
   const p = $('#pop');
   p.innerHTML = html;
-  p.className = `pop${wide ? ' wide' : ''}${at ? ' menu-pop' : ''}`;
+  p.className = `pop${wide ? ' wide' : ''}`;
   p.hidden = false;
-  const r = anchor ? anchor.getBoundingClientRect() : { bottom: at.y - 8, right: at.x + p.offsetWidth };
+  const r = anchor.getBoundingClientRect();
   p.style.top = `${Math.max(8, Math.min(r.bottom + 8, innerHeight - p.offsetHeight - 8))}px`;
   p.style.left = `${Math.max(8, Math.min(r.right - p.offsetWidth, innerWidth - p.offsetWidth - 8))}px`;
-  const outside = e => { if (!p.contains(e.target)) close(); };
+  const outside = e => { if (!p.contains(e.target) && !$('#menu').contains(e.target)) close(); }; // its right-click menu is not outside
   const close = () => { p.hidden = true; removeEventListener('mousedown', outside, true); };
   addEventListener('mousedown', outside, true);
   p.onkeydown = e => { if (e.key === 'Escape') close(); };
@@ -1523,7 +1545,7 @@ function popover(anchor, html, { wide = false, at = null } = {}) {
 }
 
 // Cut, Copy and Paste for the text field or the selected text under a right-click. Cut and Paste are Electron's own,
-// on the field focused again (the menu took the focus).
+// on the focused field (focused again in case the click moved it).
 function editItems(t) {
   const f = t.closest('textarea, input:not([type=checkbox]):not([type=radio]):not([type=date])');
   const text = f ? (f.selectionStart == null ? f.value : f.value.slice(f.selectionStart, f.selectionEnd)) : String(getSelection());
@@ -1533,21 +1555,43 @@ function editItems(t) {
 }
 
 // items: [label, action, hint?, disabled?] or '-' for a separator.
+// Its own layer, so a popover under it (the timer prompt) stays open. It never takes the focus: the field under the click
+// keeps its caret and selection, and Cut / Paste act on it. Arrows and Enter pick from the keyboard; any other key closes it.
+let closeMenu = null;
 function contextMenu(x, y, items) {
-  const { el, close } = popover(null, `<div class="menu">${items.map((it, i) => (it === '-' ? '<hr>'
-    : `<button class="mi" data-i="${i}"${it[3] ? ' disabled' : ''}><span>${esc(it[0])}</span>${it[2] ? `<small>${esc(it[2])}</small>` : ''}</button>`)).join('')}</div>`, { at: { x, y } });
-  el.onclick = e => {
-    const b = e.target.closest('.mi');
-    if (!b) return;
-    close();
-    items[b.dataset.i][1]();
+  closeMenu?.();
+  const m = $('#menu');
+  m.innerHTML = `<div class="menu">${items.map((it, i) => (it === '-' ? '<hr>'
+    : `<button class="mi" data-i="${i}" tabindex="-1"${it[3] ? ' disabled' : ''}><span>${esc(it[0])}</span>${it[2] ? `<small>${esc(it[2])}</small>` : ''}</button>`)).join('')}</div>`;
+  m.hidden = false;
+  m.style.top = `${Math.max(8, Math.min(y, innerHeight - m.offsetHeight - 8))}px`;
+  m.style.left = `${Math.max(8, Math.min(x, innerWidth - m.offsetWidth - 8))}px`;
+  const all = [...m.querySelectorAll('.mi:not([disabled])')];
+  let on = -1;
+  const close = () => {
+    m.hidden = true;
+    closeMenu = null;
+    removeEventListener('mousedown', outside, true);
+    removeEventListener('keydown', keys, true);
+    removeEventListener('blur', close);
   };
-  el.onkeydown = e => {
-    const all = [...el.querySelectorAll('.mi:not([disabled])')], i = all.indexOf(document.activeElement);
-    if (e.key === 'Escape') close();
-    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); all[(i + (e.key === 'ArrowDown' ? 1 : -1) + all.length) % all.length]?.focus(); }
+  const pick = b => { close(); items[b.dataset.i][1](); };
+  const outside = e => { if (!m.contains(e.target)) close(); };
+  const keys = e => {
+    const step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
+    if (step || e.key === 'Escape' || (e.key === 'Enter' && on >= 0)) { e.preventDefault(); e.stopPropagation(); } // not for the dialog or the field
+    if (step) {
+      on = on < 0 ? (step > 0 ? 0 : all.length - 1) : (on + step + all.length) % all.length;
+      all.forEach((b, i) => b.classList.toggle('on', i === on));
+    } else if (e.key === 'Enter' && on >= 0) pick(all[on]);
+    else close();
   };
-  el.querySelector('.mi:not([disabled])')?.focus();
+  m.onmousedown = e => e.preventDefault(); // keeps the focus and the selection where they are
+  m.onclick = e => { const b = e.target.closest('.mi'); if (b && !b.disabled) pick(b); };
+  addEventListener('mousedown', outside, true);
+  addEventListener('keydown', keys, true);
+  addEventListener('blur', close);
+  closeMenu = close;
 }
 
 function toast(msg, kind = '', ms = 3500) {
