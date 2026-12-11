@@ -189,3 +189,10 @@ test('comboOf names a key press the same way whatever the layout', () => {
   assert.equal(k('€', 'KeyE', { ctrlKey: true, altKey: true }), 'Ctrl+Alt+E'); // AltGr
   assert.equal(k('F8', 'F8'), 'F8');
 });
+
+test('isWeekDay follows the company weekdays, Monday to Friday by default', () => {
+  assert.equal(L.isWeekDay({}, '2026-12-11'), true); // Friday
+  assert.equal(L.isWeekDay(undefined, '2026-12-12'), false); // Saturday
+  assert.equal(L.isWeekDay({ weekDays: [5, 6] }, '2026-12-13'), true); // Sunday
+  assert.equal(L.isWeekDay({ weekDays: [5, 6] }, '2026-12-07'), false); // Monday
+});

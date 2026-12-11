@@ -84,6 +84,7 @@ function migrate(data) {
   data.requests ??= [];
   data.settings.holidays ??= { country: '', state: '', region: '', optional: [], given: [] };
   data.settings.vacationNoticeDays ??= 14;
+  data.settings.weekDays ??= [0, 1, 2, 3, 4];
   data.settings.debtSoft ??= null;
   data.settings.debtHard ??= null;
   for (const e of data.employees) { // one contract in flat fields before 0.2.0: it becomes the first of a list
@@ -428,7 +429,7 @@ handle('db:settings', s => {
   if (restart) startServer();
   return {};
 });
-// Company rules: holiday calendar, vacation notice, hours debt limits (hours; empty = off).
+// Company rules: holiday calendar, weekdays, vacation notice, hours debt limits (hours; empty = off).
 handle('db:company', c => {
   const notice = Number(c.vacationNoticeDays), limit = v => (v === '' || v == null ? null : Number(v));
   const debtSoft = limit(c.debtSoft), debtHard = limit(c.debtHard);
@@ -437,8 +438,10 @@ handle('db:company', c => {
   if (debtSoft !== null && debtHard !== null && debtSoft >= debtHard) return { error: 'The soft limit must be lower than the hard limit.' };
   const h = c.holidays ?? {}, given = (h.given ?? []).filter(g => L.isDate(g.date) && String(g.name ?? '').trim());
   if (given.length !== (h.given ?? []).length) return { error: 'Each given day needs a date and a name.' };
+  const weekDays = [...new Set((c.weekDays ?? []).map(Number))].filter(i => Number.isInteger(i) && i >= 0 && i <= 6).sort();
+  if (!weekDays.length) return { error: 'Tick at least one weekday.' };
   Object.assign(db.data.settings, {
-    vacationNoticeDays: notice, debtSoft, debtHard,
+    vacationNoticeDays: notice, debtSoft, debtHard, weekDays,
     holidays: {
       country: String(h.country ?? ''), state: String(h.state ?? ''), region: String(h.region ?? ''),
       optional: (h.optional ?? []).map(String), given: given.map(g => ({ date: g.date, name: String(g.name).trim().slice(0, 100) })),

@@ -1,10 +1,10 @@
 # Timesheet
 
-**[Download for Windows (v0.3.0)](https://sunlayggx.github.io/timesheet/)**
+**[Download for Windows (v0.4.0)](https://sunlayggx.github.io/timesheet/)**
 
 Desktop app for weekly timesheets. You pick a role on each PC the first time the app opens.
 
-- **Employer** – hosts the database (`database.json`, in the database folder picked at setup; by default the app data folder, `%APPDATA%\Timesheet`). Opens on a **Home** page: timesheets and vacation requests to review, the employees, and the company rules. Each employee's weeks are on their own page (pick them at the top). Add employees with their contract (weekly hours, working days, start date, yearly vacation and illness hours), and schedule contract changes, send each one their connection code, then review submitted days: **Approve** or **Return…** with a comment. Sets the company rules (holiday calendar, given days, vacation notice, hours debt limits), gives extra hours, and approves vacation requests.
+- **Employer** – hosts the database (`database.json`, in the database folder picked at setup; by default the app data folder, `%APPDATA%\Timesheet`). Opens on a **Home** page: timesheets and vacation requests to review, the employees, and the company rules. Each employee's weeks are on their own page (pick them at the top). Add employees with their contract (weekly hours, working days, start date, yearly vacation and illness hours), and schedule contract changes, send each one their connection code, then review submitted days: **Approve** or **Return…** with a comment. Sets the company rules (holiday calendar, given days, weekdays, vacation notice, hours debt limits), gives extra hours, and approves vacation requests.
 - **Employee** – pastes the connection code, then logs hours per day (one line per task, with a justification) or uses the timer. Submits day by day or at the end of the week. Fills days with illness leave or free hours, requests vacation, and sees the leave left. Approvals, returns and vacation answers show up in the app and as a Windows notification.
 
 ## Install
@@ -20,8 +20,8 @@ Uninstall from **Settings › Apps** or **Programs and Features**. Uninstalling 
 
 Silent install (IT deployment). A silent install is for all users (run it elevated); `MSIINSTALLPERUSER=1` installs only for the current user, with no administrator rights. Updating a per-user copy silently also needs `MSIINSTALLPERUSER=1`:
 ```
-msiexec /i Timesheet-0.3.0-x64.msi /qn ROLE=employer
-msiexec /i Timesheet-0.3.0-x64.msi /qn ROLE=employee MSIINSTALLPERUSER=1 DESKTOP_SHORTCUT=""
+msiexec /i Timesheet-0.4.0-x64.msi /qn ROLE=employer
+msiexec /i Timesheet-0.4.0-x64.msi /qn ROLE=employee MSIINSTALLPERUSER=1 DESKTOP_SHORTCUT=""
 ```
 `INSTALLFOLDER="D:\Apps\Timesheet\"` picks the app folder; `DATAFOLDER="D:\TimesheetData\"` the employer's database folder (left out: each Windows user's `%APPDATA%\Timesheet`); `FIREWALL_RULE=""` skips the firewall rule (all-users employer only). An update always keeps the scope of the installed copy.
 
@@ -41,7 +41,7 @@ For maintainers: setup options are listed in `package.json` › `installerSettin
 
 ## Contracts
 Each employee keeps every contract they had. **Home › Employees › Edit › Change contract…** adds a new contract from a date (weekly hours, working days, yearly vacation and illness hours): the current one ends the day before. The change can be in the future (it shows as *Upcoming*) or in the past (those days are recalculated, approved ones included). A change can be removed; the first contract can't.
-Each day uses the contract in force that day: hours due and working days (a week where the contract changes owes part of each), the hours a holiday or a vacation day fills, the hours debt. Yearly vacation and illness hours are prorated: each contract counts for the share of the contract year it covers. The employee sees their contracts in Settings.
+Each day uses the contract in force that day: hours due and working days (a week where the contract changes owes part of each), the hours a holiday or a vacation day fills, the hours debt. Yearly vacation and illness hours are prorated: each contract counts for the share of the contract year it covers. The employee sees their contracts under **Contract and vacation requests**, at the end of the leave line under the week's hours.
 The contract fields of the Edit dialog correct the contract in force today for its whole period, for typos rather than changes.
 
 ## Hours debt
@@ -52,7 +52,7 @@ The employer can set a **warning** and a **hard** limit (company rules, in hours
 ## Holidays and leave
 - **Holidays**: the employer picks the country, state and region (offline calendars from [date-holidays](https://github.com/commenthol/date-holidays), data CC BY-SA 4.0). Public holidays always count; the other ones (optional, bank, observances) count when ticked. **Given days** are one-time days the employer adds. Both fill each working day with its share of the contract, shown with a "Holiday" or "Given day" tag; the employee can still add hours.
 - **Vacation** and **illness leave**: yearly hours from the contract, reset on the anniversary of the first contract start (prorated when the contract changes during the year). **Free hours** come only from the employer's **Give hours…** (Home › Employees: one, several or all employees, any bucket, optional expiry).
-- Right-click a day: **Fill with illness leave** / **Fill with free hours** completes the day to its contract share, within what is left. **Request vacation for this day/week…** needs the company's notice (default 14 days); the employer approves or refuses it in **To review**, and approval fills each working day of the range (holidays skipped) with vacation hours. Pending requests can be cancelled in Settings.
+- Right-click a day: **Fill with illness leave** / **Fill with free hours** completes the day to its contract share, within what is left. Illness leave and vacation are only for the company's weekdays (Monday to Friday unless the employer changes them in the company rules); hours can still be logged on the other days. **Request vacation for this day/week…** needs the company's notice (default 14 days), so it only shows on days far enough ahead; the employer approves or refuses it in **To review**, and approval fills each working day of the range (holidays skipped) with vacation hours. **Contract and vacation requests** (leave line under the week's hours) lists the requests, cancels pending ones and sends new ones.
 - The employee is reminded once a day when the vacation left must be requested now to be taken before the reset.
 
 ## Goals
@@ -64,7 +64,7 @@ A week goal shows above the week; day goals show when hovering a day (a flag mar
 - **↓** / **↑**: the blank line of the next / previous day, across weeks.
 - **Delete** at the end of a field (nothing after the caret): erases the line. Right-click a line: **Copy line**, **Paste line**, **Erase line**.
 - **Ctrl+Z** / **Ctrl+Y**: undo / redo. Submissions can't be undone, only recalled.
-- **Alt+←** / **Alt+→**: change week.
+- **Alt+←** / **Alt+→**: change week. Away from the current week, **This week** (next to the dates) brings you back.
 - **Space** (when not typing in a field): pause / resume the timer. A paused timer stops counting; the paused time is not logged.
 - **Start timer** adds its line to today right away; on stop the line gets the time (stopped within a minute, the line goes away). Right-click a line of today: **Resume timer on this task** starts the timer from that line's time; on stop the line gets the new total. While the timer counts a line, its time is locked, highlighted and updated live; its justification stays editable. Only one timer at a time: stop the current one first.
 - Undo / redo skip everything the timer does (its line, its time, the justification typed on it while it counts). To take a timer line back, erase it.

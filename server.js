@@ -42,7 +42,7 @@ const snapshot = (db, emp, holidays = {}) => {
     holidays,
     grants: grantsOf(db, emp.id),
     requests: (db.data.requests ?? []).filter(r => r.employeeId === emp.id),
-    company: { vacationNoticeDays: s.vacationNoticeDays ?? 14, debtSoft: s.debtSoft ?? null, debtHard: s.debtHard ?? null },
+    company: { vacationNoticeDays: s.vacationNoticeDays ?? 14, debtSoft: s.debtSoft ?? null, debtHard: s.debtHard ?? null, weekDays: s.weekDays },
   };
 };
 
@@ -87,6 +87,9 @@ function createServer(db, { key, cert }, { onChange = () => {}, holidays = () =>
         if (!L.isDate(b.from) || !L.isDate(b.to) || b.from > b.to) return send(400, { error: 'Pick the first and the last day of the vacation.' });
         if (b.from < earliest) return send(400, { error: `Vacation must be requested ${notice} days ahead: the first day can be ${earliest} at the earliest.` });
         if (b.to > L.addDays(b.from, 365)) return send(400, { error: 'One request can cover a year at most.' });
+        let weekDay = false;
+        for (let d = b.from; !weekDay && d <= b.to; d = L.addDays(d, 1)) weekDay = L.isWeekDay(db.data.settings, d);
+        if (!weekDay) return send(400, { error: 'Vacation is taken on weekdays: the range has none.' });
         const r = { id: crypto.randomUUID(), employeeId: emp.id, from: b.from, to: b.to, note: String(b.note ?? '').slice(0, 500), status: 'pending', createdAt: new Date().toISOString() };
         (db.data.requests ??= []).push(r);
         changed();
@@ -180,7 +183,7 @@ function reviewRequest(db, id, status, comment = '', holidays = {}) {
   Object.assign(r, { status, comment: String(comment).slice(0, 2000), reviewedAt: new Date().toISOString(), filled: 0 });
   const weeks = (db.data.weeks[emp.id] ??= {});
   for (let d = r.from; status === 'approved' && d <= r.to; d = L.addDays(d, 1)) {
-    if (!L.isWorkingDay(emp, d) || holidays[d]) continue;
+    if (!L.isWorkingDay(emp, d) || !L.isWeekDay(db.data.settings, d) || holidays[d]) continue;
     const ws = L.mondayOf(d), doc = L.normalizeWeek((weeks[ws] ??= { entries: [] }), ws);
     if (L.dayApproved(doc, d)) continue;
     const minutes = Math.min(L.dailyShare(emp, d), L.balances(emp, weeks, grantsOf(db, emp.id), d).vacation, L.DAY_MAX - L.dayTotal(doc.entries, d));

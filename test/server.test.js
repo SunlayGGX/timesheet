@@ -92,6 +92,7 @@ test('pull, push, day-by-day submission, merge rules, employer review', async t 
   // vacation: notice period, cancel, approval fills working days (not the weekend, not holidays) and the employee can't remove it
   const soon = L.addDays(L.today(), 3), later = L.mondayOf(L.addDays(L.today(), 40));
   assert.match((await req('POST', '/api/requests', { from: soon, to: soon })).body.error, /10 days ahead/);
+  assert.match((await req('POST', '/api/requests', { from: L.addDays(later, 5), to: L.addDays(later, 6) })).body.error, /weekdays/); // Sat-Sun
   const cancel = await req('POST', '/api/requests', { from: later, to: later });
   assert.equal(cancel.status, 201);
   assert.equal((await req('DELETE', `/api/requests/${cancel.body.id}`)).status, 200);
@@ -117,10 +118,11 @@ test('approved vacation follows the contract in force on each day', () => {
     { from: L.addDays(later, 2), hours: 24, workingDays: 3, vacationHours: 200, illnessHours: 0 }, // from Wednesday: Mon-Wed at 8 h
   ] };
   const db = { data: { employees: [emp], weeks: {}, grants: [], requests: [{ id: 'r1', employeeId: 'e1', from: later, to: L.addDays(later, 6), note: '', status: 'pending' }] }, save() {} };
+  db.data.settings = { weekDays: [1, 2, 3, 4, 5] }; // company weekdays Tue-Sat: no vacation on Monday
   const r = reviewRequest(db, 'r1', 'approved', '', {});
-  // Mon, Tue at 8 h (old contract), Wed at 8 h (new contract, Wed is its 3rd working day); Thu, Fri are off under the new one
-  assert.deepEqual(db.data.weeks.e1[later].entries.map(e => [e.date, e.minutes]), [[later, 480], [L.addDays(later, 1), 480], [L.addDays(later, 2), 480]]);
-  assert.equal(r.filled, 3 * 480);
+  // Mon is not a company weekday; Tue at 8 h (old contract), Wed at 8 h (new contract, its 3rd working day); Thu, Fri are off under the new one
+  assert.deepEqual(db.data.weeks.e1[later].entries.map(e => [e.date, e.minutes]), [[L.addDays(later, 1), 480], [L.addDays(later, 2), 480]]);
+  assert.equal(r.filled, 2 * 480);
 });
 
 test('certificate pinning: nothing is sent to a server whose certificate is not the one in the code', async t => {

@@ -141,7 +141,7 @@ function renderHeader() {
   const emp = isEmployer();
   $('#weekRange').textContent = L.weekLabel(ws);
   $('#weekNo').textContent = `Week ${L.weekNumber(ws)}`;
-  $('#todayBtn').disabled = ws === L.mondayOf(L.today());
+  $('#todayBtn').hidden = ws === L.mondayOf(L.today());
   $('#roleTag').hidden = !emp;
   $('#homeBtn').hidden = $('#reviewBtn').hidden = !emp;
   $('#homeBtn').classList.toggle('on', atHome());
@@ -213,7 +213,7 @@ function renderSummary() {
       <div class="progress${left <= 0 ? ' done' : ''}"><i style="width:${pct}%"></i></div>
       <div class="sum-sub">${left > 0 ? `${fmtH(left)} ${ws < current ? 'short' : 'left to complete the week'}` : left < 0 ? `${fmtH(-left)} over contract` : 'Contract hours complete'}${pace}</div>
       <div class="bal" title="Leave left until ${longDate(b.resetOn)}, the contract anniversary. Granted hours last until their expiry date.">${ico('sun')}
-        Vacation <b>${fmtH(b.vacation)}</b> · Illness leave <b>${fmtH(b.illness)}</b>${free ? ` · Free hours <b>${fmtH(b.free)}</b>` : ''}<span class="muted"> left · resets ${longDate(b.resetOn)}</span></div>
+        Vacation <b>${fmtH(b.vacation)}</b> · Illness leave <b>${fmtH(b.illness)}</b>${free ? ` · Free hours <b>${fmtH(b.free)}</b>` : ''}<span class="muted"> left · resets ${longDate(b.resetOn)}</span>${isEmployer() ? '' : '<button class="btn link" data-act="leave">Contract and vacation requests</button>'}</div>
     </div>
     <div class="sum-status"><span class="status s-${doc.status}">${STATUS[doc.status]}</span><span class="sum-meta">${statusMeta(doc)}</span></div>
     <div class="sum-actions">${summaryButtons(doc)}</div>`;
@@ -473,12 +473,12 @@ function dayMenu(e) {
   }
   items.push(['Day goal…', () => editGoal(d)]);
   if (!isEmployer()) {
-    const b = balancesOf(), work = L.isWorkingDay(p, d);
+    const b = balancesOf(), work = L.isWorkingDay(p, d), weekDay = L.isWeekDay(company(), d); // illness and vacation: weekdays only
     items.push('-',
-      ['Fill with illness leave', () => fillLeave(d, 'illness'), `${fmtH(b.illness)} left`, !open || !work || b.illness <= 0],
+      ['Fill with illness leave', () => fillLeave(d, 'illness'), `${fmtH(b.illness)} left`, !open || !work || !weekDay || b.illness <= 0],
       ['Fill with free hours', () => fillLeave(d, 'free'), `${fmtH(b.free)} left`, !open || !work || b.free <= 0],
-      ['Request vacation for this day…', () => requestVacation(d, d)],
-      ['Request vacation for this week…', () => requestVacation(ws, L.addDays(ws, 6))]);
+      ...(d >= vacationEarliest() ? [['Request vacation for this day…', () => requestVacation(d, d), !weekDay && 'Weekdays only', !weekDay],
+        ['Request vacation for this week…', () => requestVacation(ws, L.addDays(ws, 6)), !weekDay && 'Weekdays only', !weekDay]] : []));
   }
   const edit = editItems(e.target);
   contextMenu(e.clientX, e.clientY, edit.length ? [...edit, '-', ...items] : items);
@@ -576,6 +576,7 @@ function bindChrome() {
       submit: submitWeek, recall: recallWeek,
       approve: () => review('approved'), return: () => review('rejected'),
       connect: () => openConnect(false),
+      leave: () => openLeave(e.target.closest('[data-act]')),
     })[act]?.();
   };
   addEventListener('contextmenu', e => {
@@ -849,8 +850,10 @@ function stopTimer() {
 
 /* ---------- employee: leave ---------- */
 
+const vacationEarliest = () => L.addDays(L.today(), company().vacationNoticeDays ?? 14);
+
 function requestVacation(from, to) {
-  const notice = company().vacationNoticeDays ?? 14, earliest = L.addDays(L.today(), notice), b = balancesOf();
+  const notice = company().vacationNoticeDays ?? 14, earliest = vacationEarliest(), b = balancesOf();
   const { el, close } = modal(`
     <h2>Request vacation</h2>
     <p class="muted">Your employer approves or refuses it. Approved days are filled with vacation hours automatically. Requests need ${notice} days' notice: the first day can be ${longDate(earliest)} at the earliest.</p>
@@ -981,21 +984,40 @@ async function installUpdate(msg) {
   status(r.perUser ? 'Installing… Timesheet closes, updates and reopens.' : 'Installing… Allow the change when Windows asks; Timesheet then closes, updates and reopens.');
 }
 
+// Contract, leave left and vacation requests: opened from the leave line under the week's hours.
+function openLeave(anchor) {
+  const p = local.cache.employee, b = balancesOf(), c = L.currentContract(p);
+  const { el, close } = popover(anchor, `
+    <div class="pop-title">Your contract</div>
+    <dl class="kv"><dt>Name</dt><dd>${esc(p.name)}</dd><dt>Weekly hours</dt><dd>${terms(c)}</dd>
+      <dt>Employed since</dt><dd>${longDate(L.startOf(p))}</dd>
+      <dt>Vacation / illness leave</dt><dd>${c.vacationHours} h / ${c.illnessHours} h a year</dd>
+      <dt>Left until ${longDate(b.resetOn)}</dt><dd>${fmtH(b.vacation)} vacation · ${fmtH(b.illness)} illness leave${b.free ? ` · ${fmtH(b.free)} free hours` : ''}</dd></dl>
+    <p class="hint">Set by your employer. Right-click a day to fill it with illness leave or free hours, or to request vacation.</p>
+    ${L.contracts(p).length > 1 ? `<div class="pop-title">Contracts</div><div class="reqs">${contractRows(p, false)}</div>` : ''}
+    <div class="pop-title">Vacation requests</div>
+    <div class="reqs" id="myReqs">${requestRows(local.cache.requests ?? [], true)}</div>
+    <div class="modal-actions"><button class="btn" data-act="request">Request vacation…</button></div>`, { wide: true });
+  el.onclick = async e => {
+    const act = e.target.closest('[data-act]')?.dataset.act;
+    if (act === 'request') { close(); requestVacation(vacationEarliest(), vacationEarliest()); }
+    if (act === 'cancelReq') {
+      const id = e.target.closest('[data-id]').dataset.id, r = await call('remote', 'DELETE', `/api/requests/${id}`);
+      if (r.offline) return toast('You need to be connected to cancel a request.', 'warn');
+      if (r.status !== 200) return toast(r.body?.error || `Server error ${r.status}`, 'bad');
+      local.cache.requests = local.cache.requests.filter(x => x.id !== id);
+      saveLocal();
+      el.querySelector('#myReqs').innerHTML = requestRows(local.cache.requests, true);
+      toast('Request cancelled');
+    }
+  };
+}
+
 function openEmployeeSettings() {
-  const p = local.cache.employee, b = p && balancesOf();
   const st = !local.server ? ['off', 'Not connected'] : online === true ? ['good', `Connected to <code>${esc(local.server.url)}</code>`]
     : online === 'denied' ? ['bad', 'Connection code no longer valid'] : ['off', `Can't reach <code>${esc(local.server.url)}</code> right now`];
   const { el } = modal(`
     <h2>Settings</h2>
-    <h3>Your contract</h3>
-    <dl class="kv"><dt>Name</dt><dd>${esc(p?.name ?? '—')}</dd><dt>Weekly hours</dt><dd>${p ? terms(L.currentContract(p)) : '—'}</dd>
-      <dt>Employed since</dt><dd>${p ? longDate(L.startOf(p)) : '—'}</dd>
-      <dt>Vacation / illness leave</dt><dd>${p ? `${L.currentContract(p).vacationHours} h / ${L.currentContract(p).illnessHours} h a year` : '—'}</dd>
-      ${b ? `<dt>Left until ${longDate(b.resetOn)}</dt><dd>${fmtH(b.vacation)} vacation · ${fmtH(b.illness)} illness leave${b.free ? ` · ${fmtH(b.free)} free hours` : ''}</dd>` : ''}</dl>
-    <p class="hint">Set by your employer. Right-click a day to fill it with illness leave or free hours, or to request vacation.</p>
-    ${p && L.contracts(p).length > 1 ? `<h3>Contracts</h3><div class="reqs">${contractRows(p, false)}</div>` : ''}
-    <h3>Vacation requests</h3>
-    <div class="reqs">${p ? requestRows(local.cache.requests ?? [], true) : ''}</div>
     <h3>Connection</h3>
     <div class="status-line ${st[0]}"><span class="dot"></span><span>${st[1]}</span></div>
     <p class="hint">Everything you do is saved on this computer first and sent to your employer when connected.</p>
@@ -1010,15 +1032,6 @@ function openEmployeeSettings() {
     const act = e.target.closest('[data-act]')?.dataset.act;
     if (act === 'code') openConnect(false);
     if (act === 'role') switchRole();
-    if (act === 'cancelReq') {
-      const id = e.target.closest('[data-id]').dataset.id, r = await call('remote', 'DELETE', `/api/requests/${id}`);
-      if (r.offline) return toast('You need to be connected to cancel a request.', 'warn');
-      if (r.status !== 200) return toast(r.body?.error || `Server error ${r.status}`, 'bad');
-      local.cache.requests = local.cache.requests.filter(x => x.id !== id);
-      saveLocal();
-      el.querySelector('.reqs').innerHTML = requestRows(local.cache.requests, true);
-      toast('Request cancelled');
-    }
   };
 }
 
@@ -1102,7 +1115,7 @@ const empBalances = e => L.balances(e, db.weeks[e.id] ?? {}, db.grants.filter(g 
 // Vacation hours a request would use: the contract share of each working day in range, holidays excluded.
 function requestHours(e, r) {
   let n = 0; // minutes
-  for (let d = r.from; d <= r.to; d = L.addDays(d, 1)) if (L.isWorkingDay(e, d) && !db.holidays[d]) n += L.dailyShare(e, d);
+  for (let d = r.from; d <= r.to; d = L.addDays(d, 1)) if (L.isWorkingDay(e, d) && L.isWeekDay(db.settings, d) && !db.holidays[d]) n += L.dailyShare(e, d);
   return n;
 }
 
@@ -1396,6 +1409,9 @@ async function renderCompany(el) {
     <p class="hint">One-time days off you give everyone, counted like holidays (shown as “Given day”).</p>
     <div id="cGiven"></div>
     <button type="button" class="btn sm" data-act="addGiven">${ico('plus')} Add a given day</button>
+    <h3>Weekdays</h3>
+    <p class="hint">Illness leave and vacation can only be taken on these days. Employees can still log hours on the others.</p>
+    <div class="weekdays">${['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map((n, i) => `<label class="check"><input type="checkbox" data-wd="${i}"${s.weekDays.includes(i) ? ' checked' : ''}><span>${n}</span></label>`).join('')}</div>
     <h3>Vacation</h3>
     <label class="field"><span>Notice needed for a vacation request (days)</span><input id="cNotice" type="number" min="0" max="365" value="${s.vacationNoticeDays ?? 14}"></label>
     <h3>Hours debt limits</h3>
@@ -1444,7 +1460,7 @@ async function renderCompany(el) {
     if (act === 'delGiven') { companyDirty = true; h.given.splice(Number(e.target.closest('.given').dataset.i), 1); givenRows(); }
     if (act === 'save') {
       h.optional = optional();
-      const r = await call('db:company', { holidays: h, vacationNoticeDays: Number(el.querySelector('#cNotice').value), debtSoft: el.querySelector('#cSoft').value, debtHard: el.querySelector('#cHard').value });
+      const r = await call('db:company', { holidays: h, weekDays: [...el.querySelectorAll('[data-wd]')].filter(b => b.checked).map(b => Number(b.dataset.wd)), vacationNoticeDays: Number(el.querySelector('#cNotice').value), debtSoft: el.querySelector('#cSoft').value, debtHard: el.querySelector('#cHard').value });
       if (r.error) return (el.querySelector('.err').textContent = r.error);
       companyDirty = false;
       await reloadDb();

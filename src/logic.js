@@ -61,6 +61,9 @@
   const currentContract = (emp, now = today()) => contractAt(emp, now) ?? contracts(emp)[0];
   // A contract spreads its weekly hours over its first `workingDays` days of the week, from Monday.
   const isWorkingDay = (emp, d) => { const c = contractAt(emp, d); return !!c && (fromISO(d).getDay() + 6) % 7 < c.workingDays; };
+  // Company weekdays (0 = Monday), Monday to Friday unless the employer changed them: the only days illness leave and
+  // vacation can be taken. Employees can still log hours on the others.
+  const isWeekDay = (company, d) => (company?.weekDays ?? [0, 1, 2, 3, 4]).includes((fromISO(d).getDay() + 6) % 7);
   const dailyShare = (emp, d) => { const c = contractAt(emp, d); return c ? Math.round((c.hours * 60) / c.workingDays) : 0; };
 
   // Minutes due in week `ws` up to `through` (included). Each contract counts its own working days, so a week where the
@@ -282,7 +285,7 @@
   return {
     toISO, fromISO, addDays, today, mondayOf, weekDays, isDate, isWeekStart, isoWeek, weekNumber, weekLabel,
     fmt, toHours, parseHours, DAY_MAX, worked, dayTotal,
-    contracts, startOf, contractAt, currentContract, isWorkingDay, dailyShare, dueThrough, weekDue, dueSoFar, holidayLines, lines,
+    contracts, startOf, contractAt, currentContract, isWorkingDay, isWeekDay, dailyShare, dueThrough, weekDue, dueSoFar, holidayLines, lines,
     weekStatus, normalizeWeek, dayLocked, dayApproved, submitThrough, roundDay,
     debt, debtLevel, limitLevel, BUCKETS, KIND_LABEL, contractYear, balances, vacationReminderFrom,
     cleanEntries, exportJSON, toCSV, slug, isNewer, timerMs, comboOf,
