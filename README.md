@@ -1,6 +1,6 @@
 # Timesheet
 
-**[Download for Windows (v0.2.8)](https://sunlayggx.github.io/timesheet/)**
+**[Download for Windows (v0.2.9)](https://sunlayggx.github.io/timesheet/)**
 
 Desktop app for weekly timesheets. You pick a role on each PC the first time the app opens.
 
@@ -20,8 +20,8 @@ Uninstall from **Settings › Apps** or **Programs and Features**. Uninstalling 
 
 Silent install (IT deployment). A silent install is for all users (run it elevated); `MSIINSTALLPERUSER=1` installs only for the current user, with no administrator rights. Updating a per-user copy silently also needs `MSIINSTALLPERUSER=1`:
 ```
-msiexec /i Timesheet-0.2.8-x64.msi /qn ROLE=employer
-msiexec /i Timesheet-0.2.8-x64.msi /qn ROLE=employee MSIINSTALLPERUSER=1 DESKTOP_SHORTCUT=""
+msiexec /i Timesheet-0.2.9-x64.msi /qn ROLE=employer
+msiexec /i Timesheet-0.2.9-x64.msi /qn ROLE=employee MSIINSTALLPERUSER=1 DESKTOP_SHORTCUT=""
 ```
 `INSTALLFOLDER="D:\Apps\Timesheet\"` picks the app folder; `DATAFOLDER="D:\TimesheetData\"` the employer's database folder (left out: each Windows user's `%APPDATA%\Timesheet`); `FIREWALL_RULE=""` skips the firewall rule (all-users employer only). An update always keeps the scope of the installed copy.
 
@@ -66,7 +66,8 @@ A week goal shows above the week; day goals show when hovering a day (a flag mar
 - **Ctrl+Z** / **Ctrl+Y**: undo / redo. Submissions can't be undone, only recalled.
 - **Alt+←** / **Alt+→**: change week.
 - **Space** (when not typing in a field): pause / resume the timer. A paused timer stops counting; the paused time is not logged.
-- Right-click a line of today: **Resume timer on this task** starts the timer from that line's time; on stop the line gets the new total. While the timer counts it, the line's time is locked and highlighted. Only one timer at a time: stop the current one first.
+- **Start timer** adds its line to today right away; on stop the line gets the time (stopped within a minute, the line goes away). Right-click a line of today: **Resume timer on this task** starts the timer from that line's time; on stop the line gets the new total. While the timer counts a line, its time is locked, highlighted and updated live; its justification stays editable. Only one timer at a time: stop the current one first.
+- Undo / redo skip everything the timer does (its line, its time, the justification typed on it while it counts). To take a timer line back, erase it.
 - Every shortcut above (except Enter, Tab and the arrows), plus Cut / Copy / Paste, can be changed or removed in **Settings → Keyboard shortcuts**. Each action takes one combination; giving it to another action takes it from the first. A key without Ctrl or Alt does nothing while typing in a field.
 
 ## Offline and sync

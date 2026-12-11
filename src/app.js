@@ -321,8 +321,14 @@ function bindGrid() {
   const grid = $('#grid');
   grid.addEventListener('input', e => {
     const inp = e.target, tr = inp.closest('tr'), d = tr.parentElement.dataset.date, doc = ensureWeek();
-    if (!inp.dataset.cp) { checkpoint(); inp.dataset.cp = '1'; } // one undo step per field edit
     let entry = doc.entries.find(x => x.id === tr.dataset.id);
+    if (entry && timing(entry)) { // only its note is open (its time is the timer's); not an undo step either
+      const note = (local.timer.note = inp.value);
+      timerEdit(ws, w => { const x = w.entries.find(y => y.id === entry.id); if (x) x.note = note; });
+      renderTimer();
+      return afterEdit();
+    }
+    if (!inp.dataset.cp) { checkpoint(); inp.dataset.cp = '1'; } // one undo step per field edit
     if (!entry) { // typing in the blank line turns it into a real line and adds a new blank one below
       entry = { id: crypto.randomUUID(), date: d, minutes: 0, note: '' };
       doc.entries.push(entry);
@@ -476,6 +482,12 @@ function checkpoint(w = ws) {
   undoStack.push({ w, doc: structuredClone(ensureWeek(w)) });
   if (undoStack.length > 100) undoStack.shift();
   redoStack.length = 0;
+}
+// Timer changes (its line created, its note, its total) are not undo steps: they go into every saved snapshot too, so
+// undo and redo pass over them. To take one back, the user edits or erases the line.
+function timerEdit(w, fn) {
+  fn(ensureWeek(w));
+  for (const s of [...undoStack, ...redoStack]) if (s.w === w) fn(s.doc);
 }
 function undo(redo) {
   const [from, to] = redo ? [redoStack, undoStack] : [undoStack, redoStack];
@@ -745,9 +757,10 @@ function renderTimer() {
 const timing = e => !!local.timer?.lineId && local.timer.lineId === e.id;
 const timerMinutes = () => Math.floor(L.timerMs(local.timer) / 60000);
 
-function resumeTimer(entry) {
+// Counts on a line of today from its time; created = the line was made by Start timer (removed if stopped within a minute).
+function resumeTimer(entry, created = false) {
   if (local.timer) return toast('Stop the timer on what you were doing before resuming another task.', 'bad', 5000);
-  local.timer = { start: Date.now() - entry.minutes * 60000, date: entry.date, note: entry.note, lineId: entry.id };
+  local.timer = { start: Date.now() - entry.minutes * 60000, date: entry.date, note: entry.note, lineId: entry.id, ...(created && { created }) };
   saveLocal();
   render();
   tick();
@@ -789,18 +802,18 @@ function openTimerPop(anchor) {
     <form class="timer-pop">
       <label for="tNote">What are you working on?</label>
       <input id="tNote" maxlength="2000" placeholder="e.g. Client call — Project Aurora" autocomplete="off">
-      <div class="pop-actions"><span class="hint">Added to today's sheet when you stop.</span><button class="btn primary sm">${ico('play')} Start</button></div>
+      <div class="pop-actions"><span class="hint">Added to today's sheet now; its time fills in when you stop.</span><button class="btn primary sm">${ico('play')} Start</button></div>
     </form>`);
   const input = el.querySelector('input');
   input.focus();
   el.querySelector('form').onsubmit = e => {
     e.preventDefault();
     if (!input.value.trim()) return input.focus();
-    local.timer = { start: Date.now(), date: today, note: input.value.trim() };
+    const w = L.mondayOf(today), entry = { id: crypto.randomUUID(), date: today, minutes: 0, note: input.value.trim() };
     close();
-    saveLocal();
-    renderTimer();
-    tick();
+    timerEdit(w, d => d.entries.push({ ...entry }));
+    markDirty(w);
+    resumeTimer(entry, true);
   };
 }
 
@@ -811,19 +824,20 @@ function stopTimer() {
   tick();
   // shortcut: a session crossing midnight is booked entirely on the day it started; split it if that matters.
   const room = L.DAY_MAX - L.dayTotal(L.lines(profile(), w, local.cache.weeks[w], hol()), t.date) + (line?.minutes ?? 0);
-  const minutes = Math.min(room, Math.round(L.timerMs(t) / 60000));
-  if (minutes < 1 && !line) { saveLocal(); return toast(room < 1 ? 'That day already has 24 h — nothing recorded.' : 'Less than a minute — nothing recorded.'); }
-  let entry = line; // a resumed line gets the timer's total; a line erased meanwhile (undo) comes back as a new one
-  if (!line || line.minutes !== minutes) {
-    checkpoint(w);
-    if (line) line.minutes = minutes;
-    else ensureWeek(w).entries.push(entry = { id: crypto.randomUUID(), date: t.date, minutes, note: t.note });
-    markDirty(w);
-  } else saveLocal();
+  const minutes = Math.min(room, Math.round(L.timerMs(t) / 60000)), when = day(t.date, { weekday: 'long' });
+  if (minutes < 1 && (!line || t.created)) { // a line Start timer made for nothing goes away again
+    if (line) { timerEdit(w, d => { d.entries = d.entries.filter(x => x.id !== line.id); }); markDirty(w); } else saveLocal();
+    render();
+    return toast(room < 1 ? 'That day already has 24 h — nothing recorded.' : 'Less than a minute — nothing recorded.');
+  }
+  // a line lost meanwhile (a timer from before 0.2.8) comes back as a new one
+  const entry = line || { id: crypto.randomUUID(), date: t.date, minutes, note: t.note };
+  timerEdit(w, d => { const x = d.entries.find(y => y.id === entry.id); if (x) x.minutes = minutes; else d.entries.push({ ...entry, minutes }); });
+  markDirty(w);
   ws = w;
   render();
   document.querySelector(`tr[data-id="${entry.id}"]`)?.classList.add('flash');
-  toast(line ? `Line updated: ${fmtH(minutes)} on ${day(t.date, { weekday: 'long' })}` : `${fmtH(minutes)} added to ${day(t.date, { weekday: 'long' })}`, 'good');
+  toast(t.created || !line ? `${fmtH(minutes)} added to ${when}` : `Line updated: ${fmtH(minutes)} on ${when}`, 'good');
 }
 
 /* ---------- employee: leave ---------- */
