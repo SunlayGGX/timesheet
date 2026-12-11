@@ -1,6 +1,6 @@
 # Timesheet
 
-**[Download for Windows (v0.2.1)](https://sunlayggx.github.io/timesheet/)**
+**[Download for Windows (v0.2.2)](https://sunlayggx.github.io/timesheet/)**
 
 Desktop app for weekly timesheets. You pick a role on each PC the first time the app opens.
 
@@ -8,23 +8,28 @@ Desktop app for weekly timesheets. You pick a role on each PC the first time the
 - **Employee** – pastes the connection code, then logs hours per day (one line per task, with a justification) or uses the timer. Submits day by day or at the end of the week. Fills days with illness leave or free hours, requests vacation, and sees the leave left. Approvals, returns and vacation answers show up in the app and as a Windows notification.
 
 ## Install
-Run `Timesheet-<version>-x64.msi`. The wizard asks for the setup type (**Employer** or **Employee**), the install folder and whether to add a desktop shortcut; for Employer it can also add a Windows Firewall rule so employees can connect. A Start menu shortcut is always created (Windows needs it for the app's notifications).
+Run `Timesheet-<version>-x64.msi`. The wizard asks for:
+- the setup type: **Employer** or **Employee**;
+- who it is for: **Only for me** (installs in your user folder, no administrator rights; updates install with no Windows prompt) or **All users of this computer** (Program Files; Windows asks for administrator permission at install and at each update). The wizard suggests *Only for me* for an employee and *All users* for the employer, since only an all-users install can add the Windows Firewall rule employees need;
+- the install folder, and whether to add a desktop shortcut; for an all-users Employer, the Windows Firewall rule.
 
-Uninstall from **Settings › Apps** or **Programs and Features**. Uninstalling keeps your data (`%APPDATA%\Timesheet`, including the employer's `database.json`), so reinstalling picks up where you left off. Running a newer installer over an installed version shows a single **Update** page: the setup type, folder, shortcuts and firewall choice are kept (**Change settings…** opens the full wizard).
+A Start menu shortcut is always created (Windows needs it for the app's notifications).
 
-Silent install (IT deployment):
+Uninstall from **Settings › Apps** or **Programs and Features**. Uninstalling keeps your data (`%APPDATA%\Timesheet`, including the employer's `database.json`), so reinstalling picks up where you left off. Running a newer installer over an installed version shows a single **Update** page: the setup type, scope, folder, shortcuts and firewall choice are kept (**Change settings…** opens the wizard; the scope stays, since changing it would leave the old copy installed).
+
+Silent install (IT deployment). A silent install is for all users (run it elevated); `MSIINSTALLPERUSER=1` installs only for the current user, with no administrator rights. Updating a per-user copy silently also needs `MSIINSTALLPERUSER=1`:
 ```
-msiexec /i Timesheet-0.2.1-x64.msi /qn ROLE=employer
-msiexec /i Timesheet-0.2.1-x64.msi /qn ROLE=employee INSTALLFOLDER="D:\Apps\Timesheet\" DESKTOP_SHORTCUT=""
+msiexec /i Timesheet-0.2.2-x64.msi /qn ROLE=employer
+msiexec /i Timesheet-0.2.2-x64.msi /qn ROLE=employee MSIINSTALLPERUSER=1 DESKTOP_SHORTCUT=""
 ```
-`FIREWALL_RULE=""` skips the firewall rule.
+`INSTALLFOLDER="D:\Apps\Timesheet\"` picks the folder; `FIREWALL_RULE=""` skips the firewall rule (all-users employer only). An update always keeps the scope of the installed copy.
 
 ## This week
 The week summary shows the hours left to complete the week and, during the week, whether the employee is ahead or behind schedule: the weekly hours are spread evenly over the employee's working days (set by the employer, 1 to 7, counted from Monday; 5 = Monday to Friday), and the target runs to the end of today.
 
 ## Updates
 Settings › Updates › **Check for updates** compares the installed version with the latest GitHub release.
-- **Usual case:** **Install update** downloads the installer, checks it against the release's `latest.json` (SHA-256), and installs it with no wizard. Windows asks for permission once; Timesheet then closes, updates and reopens, and says how it went. Declining the permission prompt changes nothing.
+- **Usual case:** **Install update** downloads the installer, checks it against the release's `latest.json` (SHA-256), and installs it with no wizard. Installed only for you, there is no Windows prompt at all; installed for all users, Windows asks for permission once. Timesheet then closes, updates and reopens, and says how it went. Declining the permission prompt changes nothing.
 - **An update that adds setup options:** the app warns that it won't be a silent restart and lists the options added since the installed version, every skipped version included. The installer opens on those options only; all earlier choices are kept. Cancelling it at any point leaves the installed version as it was.
 - Releases before 0.2.1 have no `latest.json`: the app only offers their download link.
 

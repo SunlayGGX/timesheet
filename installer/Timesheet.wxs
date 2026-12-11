@@ -1,13 +1,14 @@
 <!--
   Timesheet MSI. Built by installer/build.js from the Electron app in dist/win-unpacked.
-  Silent install: msiexec /i Timesheet-<version>-x64.msi /qn ROLE=employer|employee [INSTALLFOLDER=...] [DESKTOP_SHORTCUT=""] [FIREWALL_RULE=""]
+  Silent install: msiexec /i Timesheet-<version>-x64.msi /qn ROLE=employer|employee [MSIINSTALLPERUSER=1] [INSTALLFOLDER=...] [DESKTOP_SHORTCUT=""] [FIREWALL_RULE=""]
+  (MSIINSTALLPERUSER=1: only for the current user, no administrator rights; without it: all users, elevated.)
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
      xmlns:fw="http://wixtoolset.org/schemas/v4/wxs/firewall"
      xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
   <!-- UpgradeCode must never change: it is how new versions find and replace old ones. -->
   <Package Name="Timesheet" Manufacturer="SunlayGGX" Version="$(var.Version)" Language="1033"
-           UpgradeCode="8907854E-4322-477C-9A43-CE2D0E79A9C8" Scope="perMachine">
+           UpgradeCode="8907854E-4322-477C-9A43-CE2D0E79A9C8" Scope="perUserOrMachine">
     <SummaryInformation Description="Timesheet $(var.Version) Setup" />
     <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="A newer version of [ProductName] is already installed." />
     <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
@@ -18,8 +19,12 @@
     <util:CloseApplication Id="CloseTimesheet" Target="Timesheet.exe" CloseMessage="yes" RebootPrompt="no" />
     <InstallExecuteSequence>
       <Custom Action="override Wix4CloseApplications_$(sys.BUILDARCHSHORT)" Before="InstallValidate" />
-      <Custom Action="ClearFirewallRules" Before="InstallFiles" Condition='NOT Installed AND ROLE = "employer" AND FIREWALL_RULE' />
+      <Custom Action="ClearFirewallRules" Before="InstallFiles" Condition='NOT Installed AND ROLE = "employer" AND FIREWALL_RULE AND NOT MSIINSTALLPERUSER' />
+      <AppSearch Sequence="5" />
     </InstallExecuteSequence>
+    <InstallUISequence>
+      <AppSearch Sequence="5" />
+    </InstallUISequence>
 
     <!-- Before adding our firewall rule, delete the app's other inbound rules. Windows' "allow access" prompt (0.0.1 only
          covered private networks) saves a Block rule for each unticked network type, and a Block rule beats our Allow rule. -->
@@ -33,36 +38,68 @@
     <Property Id="ARPURLINFOABOUT" Value="https://sunlayggx.github.io/timesheet/" />
     <Property Id="ARPHELPLINK" Value="https://github.com/SunlayGGX/timesheet" />
 
-    <!-- Wizard choices, saved under HKLM\Software\Timesheet and offered again on upgrades and repairs.
+    <!-- Install scope. "Only for me" = per-user (MSIINSTALLPERUSER=1): %LocalAppData%\Programs, HKCU, no administrator rights,
+         no firewall rule. "All users" = per-machine: Program Files, HKLM. An update keeps the scope of the installed copy, found
+         by where its saved choices are (HKCU or HKLM). AppSearch runs first for that: FindRelatedProducts only finds the
+         installed copy within the current scope. -->
+    <Property Id="U_DIR"><RegistrySearch Id="UDir" Root="HKCU" Key="Software\Timesheet" Name="InstallDir" Type="raw" /></Property>
+    <Property Id="M_DIR"><RegistrySearch Id="MDir" Root="HKLM" Key="Software\Timesheet" Name="InstallDir" Type="raw" /></Property>
+    <!-- Windows fixes the scope when the install starts: only the wizard (or the command line) can still change it. Silent
+         installs are for all users unless MSIINSTALLPERUSER=1 is given (installer/build.js removes WiX's per-user default),
+         which is what Timesheet passes when it updates a per-user copy. -->
+    <SetProperty Action="ScopeUser" Id="MSIINSTALLPERUSER" Value="1" After="AppSearch" Sequence="ui" Condition="U_DIR" />
+    <SetProperty Action="ScopeMachine" Id="MSIINSTALLPERUSER" Value="[NO_VALUE]" After="ScopeUser" Sequence="ui" Condition="M_DIR AND NOT U_DIR" />
+
+    <!-- Wizard choices, saved under Software\Timesheet (HKCU or HKLM, by scope) and offered again on upgrades and repairs.
          A value given on the command line wins. The restore steps run once, in the first sequence (the wizard, or the
          install itself when silent), so they never undo what the user just picked in the wizard. -->
     <Property Id="ROLE" Secure="yes" />
     <!-- The role dialog's radio buttons need a valid default, so they use their own property, copied to ROLE on Next. -->
     <Property Id="WIZARD_ROLE" Value="employee" />
+    <Property Id="WIZARD_SCOPE" Value="machine" />
     <Property Id="INSTALLFOLDER" Secure="yes" />
     <Property Id="DESKTOP_SHORTCUT" Value="1" Secure="yes" />
     <Property Id="FIREWALL_RULE" Value="1" Secure="yes" />
-    <Property Id="PREV_ROLE"><RegistrySearch Id="PrevRole" Root="HKLM" Key="Software\Timesheet" Name="Role" Type="raw" /></Property>
-    <Property Id="PREV_INSTALLDIR"><RegistrySearch Id="PrevInstallDir" Root="HKLM" Key="Software\Timesheet" Name="InstallDir" Type="raw" /></Property>
-    <Property Id="PREV_DESKTOP"><RegistrySearch Id="PrevDesktop" Root="HKLM" Key="Software\Timesheet" Name="DesktopShortcut" Type="raw" /></Property>
-    <!-- Settings version of the installed copy (none before 0.2.1 = 1). Options added after it are the only ones an update asks
-         about, on NewSettingsDlg; with none, an update reuses every saved choice. -->
-    <Property Id="PREV_SETTINGS"><RegistrySearch Id="PrevSettings" Root="HKLM" Key="Software\Timesheet" Name="SettingsVersion" Type="raw" /></Property>
-    <SetProperty Action="DefaultPrevSettings" Id="PREV_SETTINGS" Value="1" After="AppSearch" Sequence="first" Condition="WIX_UPGRADE_DETECTED AND NOT PREV_SETTINGS" />
-    <SetProperty Action="SettingsChanged" Id="SETTINGS_CHANGED" Value="1" After="DefaultPrevSettings" Sequence="first" Condition="WIX_UPGRADE_DETECTED AND PREV_SETTINGS &lt; $(var.Settings)" />
-    <Property Id="PREV_FIREWALL"><RegistrySearch Id="PrevFirewall" Root="HKLM" Key="Software\Timesheet" Name="FirewallChoice" Type="raw" /></Property>
-    <SetProperty Action="RestoreRole" Id="ROLE" Value="[PREV_ROLE]" After="AppSearch" Sequence="first" Condition="NOT ROLE AND PREV_ROLE" />
+    <!-- Saved choices from both hives (U_ = HKCU, M_ = HKLM); PREV_* takes the one of the installed copy's scope.
+         SETTINGS = settings version of the installed copy (none before 0.2.1 = 1): options added after it are the only
+         ones an update asks about, on NewSettingsDlg. -->
+    <Property Id="U_ROLE"><RegistrySearch Id="URole" Root="HKCU" Key="Software\Timesheet" Name="Role" Type="raw" /></Property>
+    <Property Id="M_ROLE"><RegistrySearch Id="MRole" Root="HKLM" Key="Software\Timesheet" Name="Role" Type="raw" /></Property>
+    <Property Id="U_DESKTOP"><RegistrySearch Id="UDesktop" Root="HKCU" Key="Software\Timesheet" Name="DesktopShortcut" Type="raw" /></Property>
+    <Property Id="M_DESKTOP"><RegistrySearch Id="MDesktop" Root="HKLM" Key="Software\Timesheet" Name="DesktopShortcut" Type="raw" /></Property>
+    <Property Id="U_FIREWALL"><RegistrySearch Id="UFirewall" Root="HKCU" Key="Software\Timesheet" Name="FirewallChoice" Type="raw" /></Property>
+    <Property Id="M_FIREWALL"><RegistrySearch Id="MFirewall" Root="HKLM" Key="Software\Timesheet" Name="FirewallChoice" Type="raw" /></Property>
+    <Property Id="U_SETTINGS"><RegistrySearch Id="USettings" Root="HKCU" Key="Software\Timesheet" Name="SettingsVersion" Type="raw" /></Property>
+    <Property Id="M_SETTINGS"><RegistrySearch Id="MSettings" Root="HKLM" Key="Software\Timesheet" Name="SettingsVersion" Type="raw" /></Property>
+    <SetProperty Action="PrevUser" Id="PREV_INSTALLDIR" Value="[U_DIR]" After="FindRelatedProducts" Sequence="first" Condition="MSIINSTALLPERUSER = 1" />
+    <SetProperty Action="PrevMachine" Id="PREV_INSTALLDIR" Value="[M_DIR]" After="PrevUser" Sequence="first" Condition="NOT MSIINSTALLPERUSER" />
+    <SetProperty Action="PrevRoleU" Id="PREV_ROLE" Value="[U_ROLE]" After="PrevMachine" Sequence="first" Condition="MSIINSTALLPERUSER = 1" />
+    <SetProperty Action="PrevRoleM" Id="PREV_ROLE" Value="[M_ROLE]" After="PrevRoleU" Sequence="first" Condition="NOT MSIINSTALLPERUSER" />
+    <SetProperty Action="PrevDesktopU" Id="PREV_DESKTOP" Value="[U_DESKTOP]" After="PrevRoleM" Sequence="first" Condition="MSIINSTALLPERUSER = 1" />
+    <SetProperty Action="PrevDesktopM" Id="PREV_DESKTOP" Value="[M_DESKTOP]" After="PrevDesktopU" Sequence="first" Condition="NOT MSIINSTALLPERUSER" />
+    <SetProperty Action="PrevFirewallU" Id="PREV_FIREWALL" Value="[U_FIREWALL]" After="PrevDesktopM" Sequence="first" Condition="MSIINSTALLPERUSER = 1" />
+    <SetProperty Action="PrevFirewallM" Id="PREV_FIREWALL" Value="[M_FIREWALL]" After="PrevFirewallU" Sequence="first" Condition="NOT MSIINSTALLPERUSER" />
+    <SetProperty Action="PrevSettingsU" Id="PREV_SETTINGS" Value="[U_SETTINGS]" After="PrevFirewallM" Sequence="first" Condition="MSIINSTALLPERUSER = 1" />
+    <SetProperty Action="PrevSettingsM" Id="PREV_SETTINGS" Value="[M_SETTINGS]" After="PrevSettingsU" Sequence="first" Condition="NOT MSIINSTALLPERUSER" />
+    <SetProperty Action="RestoreRole" Id="ROLE" Value="[PREV_ROLE]" After="SettingsChanged" Sequence="first" Condition="NOT ROLE AND PREV_ROLE" />
     <SetProperty Action="DefaultRole" Id="ROLE" Value="employee" After="RestoreRole" Sequence="first" Condition="NOT ROLE" />
     <SetProperty Action="ShowRole" Id="WIZARD_ROLE" Value="[ROLE]" After="DefaultRole" Sequence="ui" />
-    <SetProperty Action="RestoreInstallDir" Id="INSTALLFOLDER" Value="[PREV_INSTALLDIR]" After="AppSearch" Sequence="first" Condition="NOT INSTALLFOLDER AND PREV_INSTALLDIR" />
+    <SetProperty Action="RestoreInstallDir" Id="INSTALLFOLDER" Value="[PREV_INSTALLDIR]" After="DefaultRole" Sequence="first" Condition="NOT INSTALLFOLDER AND PREV_INSTALLDIR" />
     <!-- [NO_VALUE] is never set: formatting it clears the property, which unticks the checkbox. -->
-    <SetProperty Action="RestoreNoDesktop" Id="DESKTOP_SHORTCUT" Value="[NO_VALUE]" After="AppSearch" Sequence="first" Condition='PREV_DESKTOP = "0"' />
-    <SetProperty Action="RestoreNoFirewall" Id="FIREWALL_RULE" Value="[NO_VALUE]" After="AppSearch" Sequence="first" Condition='PREV_FIREWALL = "0"' />
+    <SetProperty Action="RestoreNoDesktop" Id="DESKTOP_SHORTCUT" Value="[NO_VALUE]" After="RestoreInstallDir" Sequence="first" Condition='PREV_DESKTOP = "0"' />
+    <SetProperty Action="RestoreNoFirewall" Id="FIREWALL_RULE" Value="[NO_VALUE]" After="RestoreNoDesktop" Sequence="first" Condition='PREV_FIREWALL = "0"' />
+    <SetProperty Action="ScopeText" Id="SCOPE_TEXT" Value="only you" After="RestoreNoFirewall" Sequence="ui" Condition="MSIINSTALLPERUSER = 1" />
+    <SetProperty Action="DefaultPrevSettings" Id="PREV_SETTINGS" Value="1" After="PrevSettingsM" Sequence="first" Condition="WIX_UPGRADE_DETECTED AND NOT PREV_SETTINGS" />
+    <SetProperty Action="SettingsChanged" Id="SETTINGS_CHANGED" Value="1" After="DefaultPrevSettings" Sequence="first" Condition="WIX_UPGRADE_DETECTED AND PREV_SETTINGS &lt; $(var.Settings)" />
+    <Property Id="SCOPE_TEXT" Value="all users" />
     <!-- Checkbox state as "1"/"0" for the registry (an unticked checkbox is an empty property). -->
     <SetProperty Action="DesktopOn" Id="DESKTOP_STATE" Value="1" Before="InstallInitialize" Sequence="execute" Condition="DESKTOP_SHORTCUT" />
     <SetProperty Action="DesktopOff" Id="DESKTOP_STATE" Value="0" Before="InstallInitialize" Sequence="execute" Condition="NOT DESKTOP_SHORTCUT" />
     <SetProperty Action="FirewallOn" Id="FIREWALL_STATE" Value="1" Before="InstallInitialize" Sequence="execute" Condition="FIREWALL_RULE" />
     <SetProperty Action="FirewallOff" Id="FIREWALL_STATE" Value="0" Before="InstallInitialize" Sequence="execute" Condition="NOT FIREWALL_RULE" />
+    <!-- Written to setup.ini: the app installs its updates for the same scope (per-user ones need no administrator rights). -->
+    <SetProperty Action="ScopeIniUser" Id="SCOPE_INI" Value="perUser" Before="InstallInitialize" Sequence="execute" Condition="MSIINSTALLPERUSER = 1" />
+    <SetProperty Action="ScopeIniMachine" Id="SCOPE_INI" Value="perMachine" Before="InstallInitialize" Sequence="execute" Condition="NOT MSIINSTALLPERUSER" />
 
     <StandardDirectory Id="ProgramFiles64Folder">
       <Directory Id="INSTALLFOLDER" Name="Timesheet" />
@@ -72,23 +109,25 @@
       <Files Directory="INSTALLFOLDER" Include="!(bindpath.app)\**" />
 
       <Component Id="Settings" Directory="INSTALLFOLDER">
-        <RegistryValue Root="HKLM" Key="Software\Timesheet" Name="InstallDir" Type="string" Value="[INSTALLFOLDER]" KeyPath="yes" />
-        <RegistryValue Root="HKLM" Key="Software\Timesheet" Name="Role" Type="string" Value="[ROLE]" />
-        <RegistryValue Root="HKLM" Key="Software\Timesheet" Name="DesktopShortcut" Type="string" Value="[DESKTOP_STATE]" />
-        <RegistryValue Root="HKLM" Key="Software\Timesheet" Name="FirewallChoice" Type="string" Value="[FIREWALL_STATE]" />
-        <RegistryValue Root="HKLM" Key="Software\Timesheet" Name="SettingsVersion" Type="string" Value="$(var.Settings)" />
+        <RegistryValue Root="HKMU" Key="Software\Timesheet" Name="InstallDir" Type="string" Value="[INSTALLFOLDER]" KeyPath="yes" />
+        <RegistryValue Root="HKMU" Key="Software\Timesheet" Name="Role" Type="string" Value="[ROLE]" />
+        <RegistryValue Root="HKMU" Key="Software\Timesheet" Name="DesktopShortcut" Type="string" Value="[DESKTOP_STATE]" />
+        <RegistryValue Root="HKMU" Key="Software\Timesheet" Name="FirewallChoice" Type="string" Value="[FIREWALL_STATE]" />
+        <RegistryValue Root="HKMU" Key="Software\Timesheet" Name="SettingsVersion" Type="string" Value="$(var.Settings)" />
         <!-- main.js reads this on first launch to skip the role screen -->
         <IniFile Id="SetupRole" Action="addLine" Directory="INSTALLFOLDER" Name="setup.ini" Section="Setup" Key="Role" Value="[ROLE]" />
+        <IniFile Id="SetupScope" Action="addLine" Directory="INSTALLFOLDER" Name="setup.ini" Section="Setup" Key="Scope" Value="[SCOPE_INI]" />
         <RemoveFile Id="SetupIni" Directory="INSTALLFOLDER" Name="setup.ini" On="uninstall" />
       </Component>
 
+      <!-- Shortcut key paths are named apart from the saved choices: a per-user install writes both to HKCU\Software\Timesheet. -->
       <!-- Always created: Windows only shows the app's notifications when a Start menu shortcut carries its AppUserModelID. -->
       <Component Id="StartMenuShortcut" Directory="ProgramMenuFolder">
         <Shortcut Id="StartMenuShortcut" Name="Timesheet" Description="Weekly timesheets, hours debt and approvals"
                   Target="[INSTALLFOLDER]Timesheet.exe" WorkingDirectory="INSTALLFOLDER">
           <ShortcutProperty Key="System.AppUserModel.ID" Value="app.timesheet.desktop" />
         </Shortcut>
-        <RegistryValue Root="HKCU" Key="Software\Timesheet" Name="StartMenuShortcut" Type="integer" Value="1" KeyPath="yes" />
+        <RegistryValue Root="HKCU" Key="Software\Timesheet" Name="ShortcutStartMenu" Type="integer" Value="1" KeyPath="yes" />
       </Component>
 
       <Component Id="DesktopShortcut" Directory="DesktopFolder" Condition="DESKTOP_SHORTCUT">
@@ -96,16 +135,16 @@
                   Target="[INSTALLFOLDER]Timesheet.exe" WorkingDirectory="INSTALLFOLDER">
           <ShortcutProperty Key="System.AppUserModel.ID" Value="app.timesheet.desktop" />
         </Shortcut>
-        <RegistryValue Root="HKCU" Key="Software\Timesheet" Name="DesktopShortcut" Type="integer" Value="1" KeyPath="yes" />
+        <RegistryValue Root="HKCU" Key="Software\Timesheet" Name="ShortcutDesktop" Type="integer" Value="1" KeyPath="yes" />
       </Component>
 
       <!-- Employer only: lets employees reach the built-in server without a firewall prompt.
            All profiles: Windows 11 marks new networks Public, and a private-only rule still prompts and blocks there.
            Every API call needs the employee's token. -->
-      <Component Id="FirewallRule" Directory="INSTALLFOLDER" Condition='ROLE = "employer" AND FIREWALL_RULE'>
+      <Component Id="FirewallRule" Directory="INSTALLFOLDER" Condition='ROLE = "employer" AND FIREWALL_RULE AND NOT MSIINSTALLPERUSER'>
         <fw:FirewallException Id="FirewallAll" Name="Timesheet employer server"
                               Program="[INSTALLFOLDER]Timesheet.exe" Profile="all" Scope="any" />
-        <RegistryValue Root="HKLM" Key="Software\Timesheet" Name="FirewallRule" Type="integer" Value="1" KeyPath="yes" />
+        <RegistryValue Root="HKMU" Key="Software\Timesheet" Name="FirewallRule" Type="integer" Value="1" KeyPath="yes" />
       </Component>
     </Feature>
 
@@ -120,8 +159,8 @@
     <UIRef Id="TimesheetUI" />
   </Package>
 
-  <!-- WixUI_InstallDir without the license page, plus a setup type page and an options page:
-       Welcome > Setup type > Destination folder > Options > Ready > Progress > Finish -->
+  <!-- WixUI_InstallDir without the license page, plus setup type, install scope and options pages:
+       Welcome > Setup type > Install for > Destination folder > Options > Ready > Progress > Finish -->
   <Fragment>
     <UI Id="TimesheetUI">
       <TextStyle Id="WixUI_Font_Normal" FaceName="!(loc.Advanced_Font_FaceName)" Size="!(loc.Advanced_Font_Normal_Size)" />
@@ -164,9 +203,26 @@
       <Publish Dialog="RoleDlg" Control="Back" Event="NewDialog" Value="WelcomeDlg" Condition="NOT WIX_UPGRADE_DETECTED" />
       <Publish Dialog="RoleDlg" Control="Back" Event="NewDialog" Value="UpdateDlg" Condition="WIX_UPGRADE_DETECTED" />
       <Publish Dialog="RoleDlg" Control="Next" Property="ROLE" Value="[WIZARD_ROLE]" Order="1" />
-      <Publish Dialog="RoleDlg" Control="Next" Event="NewDialog" Value="InstallDirDlg" Order="2" />
+      <!-- Suggested scope, when the setup type changes: only for me for an employee, all users for the employer (firewall rule). -->
+      <Publish Dialog="RoleDlg" Control="Next" Property="WIZARD_SCOPE" Value="user" Order="2" Condition='WIZARD_ROLE = "employee" AND WIZARD_ROLE &lt;&gt; LAST_ROLE' />
+      <Publish Dialog="RoleDlg" Control="Next" Property="WIZARD_SCOPE" Value="machine" Order="3" Condition='WIZARD_ROLE = "employer" AND WIZARD_ROLE &lt;&gt; LAST_ROLE' />
+      <Publish Dialog="RoleDlg" Control="Next" Property="LAST_ROLE" Value="[WIZARD_ROLE]" Order="4" />
+      <Publish Dialog="RoleDlg" Control="Next" Event="NewDialog" Value="ScopeDlg" Order="5" Condition="NOT WIX_UPGRADE_DETECTED" />
+      <!-- An update keeps the installed copy's scope: changing it would leave the old copy installed next to the new one. -->
+      <Publish Dialog="RoleDlg" Control="Next" Event="NewDialog" Value="InstallDirDlg" Order="6" Condition="WIX_UPGRADE_DETECTED" />
 
-      <Publish Dialog="InstallDirDlg" Control="Back" Event="NewDialog" Value="RoleDlg" />
+      <Publish Dialog="ScopeDlg" Control="Back" Event="NewDialog" Value="RoleDlg" />
+      <!-- Only for me: ALLUSERS empty = plain per-user install (the Install button then has no administrator shield). -->
+      <Publish Dialog="ScopeDlg" Control="Next" Property="MSIINSTALLPERUSER" Value="1" Order="1" Condition='WIZARD_SCOPE = "user"' />
+      <Publish Dialog="ScopeDlg" Control="Next" Property="ALLUSERS" Value="{}" Order="1" Condition='WIZARD_SCOPE = "user"' />
+      <Publish Dialog="ScopeDlg" Control="Next" Property="MSIINSTALLPERUSER" Value="{}" Order="2" Condition='WIZARD_SCOPE = "machine"' />
+      <Publish Dialog="ScopeDlg" Control="Next" Property="ALLUSERS" Value="2" Order="2" Condition='WIZARD_SCOPE = "machine"' />
+      <Publish Dialog="ScopeDlg" Control="Next" Property="INSTALLFOLDER" Value="[LocalAppDataFolder]Programs\Timesheet\" Order="3" Condition='WIZARD_SCOPE = "user"' />
+      <Publish Dialog="ScopeDlg" Control="Next" Property="INSTALLFOLDER" Value="[%ProgramW6432]\Timesheet\" Order="4" Condition='WIZARD_SCOPE = "machine"' />
+      <Publish Dialog="ScopeDlg" Control="Next" Event="NewDialog" Value="InstallDirDlg" Order="5" />
+
+      <Publish Dialog="InstallDirDlg" Control="Back" Event="NewDialog" Value="ScopeDlg" Condition="NOT WIX_UPGRADE_DETECTED" />
+      <Publish Dialog="InstallDirDlg" Control="Back" Event="NewDialog" Value="RoleDlg" Condition="WIX_UPGRADE_DETECTED" />
       <Publish Dialog="InstallDirDlg" Control="Next" Event="SetTargetPath" Value="[WIXUI_INSTALLDIR]" Order="1" />
       <Publish Dialog="InstallDirDlg" Control="Next" Event="DoAction" Value="WixUIValidatePath_$(sys.BUILDARCHSHORT)" Order="2" Condition="NOT WIXUI_DONTVALIDATEPATH" />
       <Publish Dialog="InstallDirDlg" Control="Next" Event="SpawnDialog" Value="InvalidDirDlg" Order="3" Condition='NOT WIXUI_DONTVALIDATEPATH AND WIXUI_INSTALLDIR_VALID&lt;&gt;"1"' />
@@ -216,7 +272,7 @@
         <Control Id="Description" Type="Text" X="25" Y="23" Width="320" Height="15" Transparent="yes" NoPrefix="yes" Text="[ProductName] is already installed. Setup will update it to version [ProductVersion]." />
         <Control Id="Kept" Type="Text" X="25" Y="60" Width="320" Height="12" NoPrefix="yes" Text="Your settings are kept:" />
         <Control Id="Role" Type="Text" X="35" Y="78" Width="310" Height="12" NoPrefix="yes" Text="Setup type: [ROLE_TEXT]" />
-        <Control Id="Folder" Type="Text" X="35" Y="92" Width="310" Height="24" NoPrefix="yes" Text="Folder: [INSTALLFOLDER]" />
+        <Control Id="Folder" Type="Text" X="35" Y="92" Width="310" Height="24" NoPrefix="yes" Text="Installed for [SCOPE_TEXT], in [INSTALLFOLDER]" />
         <Control Id="Others" Type="Text" X="35" Y="118" Width="310" Height="12" NoPrefix="yes" Text="Shortcuts and the firewall rule stay as you chose them." />
         <Control Id="Close" Type="Text" X="25" Y="146" Width="320" Height="36" NoPrefix="yes"
                  Text="Timesheet closes during the update if it is open. Your timesheets and data are not touched." />
@@ -253,6 +309,29 @@
         </Control>
       </Dialog>
 
+      <Dialog Id="ScopeDlg" Width="370" Height="270" Title="!(loc.InstallDirDlg_Title)">
+        <Control Id="BannerBitmap" Type="Bitmap" X="0" Y="0" Width="370" Height="44" TabSkip="no" Text="!(loc.InstallDirDlgBannerBitmap)" />
+        <Control Id="BannerLine" Type="Line" X="0" Y="44" Width="370" Height="0" />
+        <Control Id="Title" Type="Text" X="15" Y="6" Width="200" Height="15" Transparent="yes" NoPrefix="yes" Text="{\WixUI_Font_Title}Install for" />
+        <Control Id="Description" Type="Text" X="25" Y="23" Width="280" Height="15" Transparent="yes" NoPrefix="yes" Text="Choose who can use [ProductName] on this computer." />
+        <Control Id="ScopeGroup" Type="RadioButtonGroup" X="25" Y="58" Width="320" Height="120" Property="WIZARD_SCOPE">
+          <RadioButtonGroup Property="WIZARD_SCOPE">
+            <RadioButton Value="user" X="0" Y="0" Width="320" Height="12" Text="Only for &amp;me ([LogonUser])" />
+            <RadioButton Value="machine" X="0" Y="62" Width="320" Height="12" Text="For &amp;all users of this computer" />
+          </RadioButtonGroup>
+        </Control>
+        <Control Id="UserText" Type="Text" X="43" Y="74" Width="300" Height="36" NoPrefix="yes"
+                 Text="Installs in your user folder. No administrator rights needed, and updates install without any Windows prompt." />
+        <Control Id="MachineText" Type="Text" X="43" Y="136" Width="300" Height="48" NoPrefix="yes"
+                 Text="Installs in Program Files. Windows asks for administrator permission now and at each update. Recommended for the employer: it can add the Windows Firewall rule employees need." />
+        <Control Id="BottomLine" Type="Line" X="0" Y="234" Width="370" Height="0" />
+        <Control Id="Back" Type="PushButton" X="180" Y="243" Width="56" Height="17" Text="!(loc.WixUIBack)" />
+        <Control Id="Next" Type="PushButton" X="236" Y="243" Width="56" Height="17" Default="yes" Text="!(loc.WixUINext)" />
+        <Control Id="Cancel" Type="PushButton" X="304" Y="243" Width="56" Height="17" Cancel="yes" Text="!(loc.WixUICancel)">
+          <Publish Event="SpawnDialog" Value="CancelDlg" />
+        </Control>
+      </Dialog>
+
       <Dialog Id="OptionsDlg" Width="370" Height="270" Title="!(loc.InstallDirDlg_Title)">
         <Control Id="BannerBitmap" Type="Bitmap" X="0" Y="0" Width="370" Height="44" TabSkip="no" Text="!(loc.InstallDirDlgBannerBitmap)" />
         <Control Id="BannerLine" Type="Line" X="0" Y="44" Width="370" Height="0" />
@@ -261,10 +340,13 @@
         <Control Id="Desktop" Type="CheckBox" X="25" Y="62" Width="320" Height="17" Property="DESKTOP_SHORTCUT" CheckBoxValue="1" Text="Create a &amp;desktop shortcut" />
         <Control Id="StartMenuText" Type="Text" X="43" Y="80" Width="300" Height="12" NoPrefix="yes" Text="A Start menu shortcut is always created." />
         <Control Id="Firewall" Type="CheckBox" X="25" Y="104" Width="320" Height="17" Property="FIREWALL_RULE" CheckBoxValue="1"
-                 Text="Allow employees to connect through Windows &amp;Firewall" HideCondition='ROLE &lt;&gt; "employer"' ShowCondition='ROLE = "employer"' />
+                 Text="Allow employees to connect through Windows &amp;Firewall" HideCondition='ROLE &lt;&gt; "employer" OR MSIINSTALLPERUSER' ShowCondition='ROLE = "employer" AND NOT MSIINSTALLPERUSER' />
         <Control Id="FirewallText" Type="Text" X="43" Y="122" Width="300" Height="24" NoPrefix="yes"
                  Text="Adds an inbound rule so employees on your network can reach Timesheet. It is removed when Timesheet is uninstalled."
-                 HideCondition='ROLE &lt;&gt; "employer"' ShowCondition='ROLE = "employer"' />
+                 HideCondition='ROLE &lt;&gt; "employer" OR MSIINSTALLPERUSER' ShowCondition='ROLE = "employer" AND NOT MSIINSTALLPERUSER' />
+        <Control Id="NoFirewallText" Type="Text" X="25" Y="104" Width="320" Height="48" NoPrefix="yes"
+                 Text="Installed only for you, Timesheet can't add the Windows Firewall rule employees need (it requires administrator rights). Windows asks when the server first starts: allow both private and public networks. Or go Back and install for all users."
+                 HideCondition='ROLE &lt;&gt; "employer" OR NOT MSIINSTALLPERUSER' ShowCondition='ROLE = "employer" AND MSIINSTALLPERUSER' />
         <Control Id="BottomLine" Type="Line" X="0" Y="234" Width="370" Height="0" />
         <Control Id="Back" Type="PushButton" X="180" Y="243" Width="56" Height="17" Text="!(loc.WixUIBack)" />
         <Control Id="Next" Type="PushButton" X="236" Y="243" Width="56" Height="17" Default="yes" Text="!(loc.WixUINext)" />

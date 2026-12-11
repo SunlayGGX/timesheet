@@ -892,7 +892,8 @@ async function updateClick(e, el) {
   msg().innerHTML = r.error ? esc(r.error) : !r.newer ? `You have the latest version (${esc(r.current)}).`
     : r.mode === 'download' ? `Version ${esc(r.latest)} is available (you have ${esc(r.current)}). <button class="btn link" data-act="getUpdate">Download the installer</button>`
     : `Version ${esc(r.latest)} is available (you have ${esc(r.current)}). <button class="btn link" data-act="installUpdate">Install update</button>
-       <span class="hint">${r.mode === 'silent' ? 'Windows asks for permission once; Timesheet then closes, updates and reopens by itself.' : 'This update adds setup options.'}</span>`;
+       <span class="hint">${r.mode !== 'silent' ? 'This update adds setup options.' : r.perUser ? 'Timesheet closes, updates and reopens by itself.'
+         : 'Windows asks for permission once; Timesheet then closes, updates and reopens by itself.'}</span>`;
 }
 
 async function installUpdate(msg) {
@@ -907,7 +908,7 @@ async function installUpdate(msg) {
   const res = await call('update:install');
   if (res.error) { status(''); return toast(res.error, 'bad', 8000); }
   if (res.opened) { status('Installer opened.'); return toast('Installer opened: Timesheet closes when the update installs.', 'good', 6000); }
-  status('Installing… Allow the change when Windows asks; Timesheet then closes, updates and reopens.');
+  status(r.perUser ? 'Installing… Timesheet closes, updates and reopens.' : 'Installing… Allow the change when Windows asks; Timesheet then closes, updates and reopens.');
 }
 
 function openEmployeeSettings() {

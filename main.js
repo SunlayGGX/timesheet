@@ -184,6 +184,9 @@ handle('relaunch', () => { app.relaunch(); app.exit(0); });
 // only be downloaded from their page. TIMESHEET_UPDATE_DIR: a folder with latest.json and the MSI, for testing.
 const UPDATE_DIR = path.join(app.getPath('temp'), 'Timesheet-update');
 const OWN_SETTINGS = U.settingsVersion(require('./package.json').installerSettings);
+// Install scope written by the installer next to the exe (Scope=perUser|perMachine; none before 0.2.2 = per-machine).
+const setupIni = () => { try { return fs.readFileSync(path.join(path.dirname(process.execPath), 'setup.ini'), 'utf8'); } catch { return ''; } };
+const PER_USER = /^Scope=perUser\s*$/mi.test(setupIni());
 let update = null; // { latest, mode, msiUrl | msiFile, sha256, page }
 handle('update:check', async () => {
   try {
@@ -205,7 +208,7 @@ handle('update:check', async () => {
     const options = U.newOptions(OWN_SETTINGS, info.installerSettings ?? []);
     const mode = !(msiUrl || msiFile) || !/^[0-9a-f]{64}$/.test(info.sha256 ?? '') ? 'download' : options.length ? 'wizard' : 'silent';
     update = newer ? { latest: info.version, mode, msiUrl, msiFile, sha256: info.sha256, page } : null;
-    return { current, latest: info.version, newer, mode, options };
+    return { current, latest: info.version, newer, mode, options, perUser: PER_USER };
   } catch {
     return { error: 'Could not reach GitHub. Check the internet connection and try again.' };
   }
@@ -247,7 +250,7 @@ handle('update:install', async () => {
     spawn('msiexec.exe', ['/i', file], { detached: true, stdio: 'ignore' }).unref();
     return { opened: true };
   }
-  const script = U.installScript({ msi: file, exe: process.execPath, log });
+  const script = U.installScript({ msi: file, exe: process.execPath, log, perUser: PER_USER });
   spawn('powershell.exe', U.launchArgs(script), { stdio: 'ignore', windowsHide: true });
   return { installing: true };
 });
@@ -474,9 +477,7 @@ else {
   app.whenReady().then(() => {
     local = store('local.json', { role: null, server: null, cache: { employee: null, weeks: {} }, dirty: {}, timer: null });
     if (!local.data.role) { // role picked in the MSI installer (setup.ini next to the exe) skips the first-run role screen
-      let ini = '';
-      try { ini = fs.readFileSync(path.join(path.dirname(process.execPath), 'setup.ini'), 'utf8'); } catch {}
-      const role = /^Role=(employer|employee)\s*$/mi.exec(ini)?.[1].toLowerCase();
+      const role = /^Role=(employer|employee)\s*$/mi.exec(setupIni())?.[1].toLowerCase();
       if (role) { local.data.role = role; local.save(); }
     }
     db = store('database.json', {

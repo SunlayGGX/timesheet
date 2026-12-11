@@ -8,13 +8,15 @@ const settingsVersion = list => Math.max(1, ...list.map(s => s.since));
 // Options added after settings version `own`, oldest first.
 const newOptions = (own, list) => list.filter(s => s.since > own).sort((a, b) => a.since - b.since).flatMap(s => s.options);
 
-// PowerShell run detached after the app quits: elevated silent install, then the app starts again and reports the
-// result (msiexec exit code, or "cancelled" when Windows' permission prompt was declined).
-function installScript({ msi, exe, log }) {
+// PowerShell run after the app hands over: silent install, then the app starts again and reports the result (msiexec exit
+// code, or "cancelled" when Windows' permission prompt was declined). A per-user install needs no administrator rights,
+// so no prompt; a per-machine one is elevated.
+function installScript({ msi, exe, log, perUser = false }) {
   const q = s => `'${String(s).replace(/'/g, "''")}'`;
+  const args = `/i "${msi}" /qn /norestart ${perUser ? 'MSIINSTALLPERUSER=1' : 'MSIINSTALLPERUSER=""'} /l*v "${log}"`;
   return [
     "$code = 'cancelled'",
-    `try { $p = Start-Process -FilePath 'msiexec.exe' -ArgumentList ${q(`/i "${msi}" /qn /norestart /l*v "${log}"`)} -Verb RunAs -Wait -PassThru; $code = $p.ExitCode } catch { }`,
+    `try { $p = Start-Process -FilePath 'msiexec.exe' -ArgumentList ${q(args)}${perUser ? '' : ' -Verb RunAs'} -Wait -PassThru; $code = $p.ExitCode } catch { }`,
     `Start-Process -FilePath ${q(exe)} -ArgumentList "--update-result=$code"`,
   ].join('\n');
 }
