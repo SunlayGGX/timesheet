@@ -321,7 +321,7 @@
         <Control Id="BannerLine" Type="Line" X="0" Y="44" Width="370" Height="0" />
         <Control Id="Title" Type="Text" X="15" Y="6" Width="300" Height="15" Transparent="yes" NoPrefix="yes" Text="{\WixUI_Font_Title}New options in this update" />
         <Control Id="Description" Type="Text" X="25" Y="23" Width="320" Height="15" Transparent="yes" NoPrefix="yes" Text="[ProductName] [ProductVersion] adds the options below. Everything else you chose is kept." />
-        <Control Id="DataFolderLabel" Type="Text" X="25" Y="62" Width="320" Height="12" NoPrefix="yes" Text="D&amp;atabase folder (employees, timesheets, server certificate):"
+        <Control Id="DataFolderLabel" Type="Text" X="25" Y="62" Width="320" Height="12" NoPrefix="yes" Text="Database folder (employees, timesheets, server certificate):"
                  HideCondition='ROLE &lt;&gt; "employer" OR PREV_SETTINGS &gt;= 2' ShowCondition='ROLE = "employer" AND PREV_SETTINGS &lt; 2' />
         <Control Id="DataFolder" Type="PathEdit" X="25" Y="76" Width="260" Height="18" Property="DATAFOLDER" HideCondition='ROLE &lt;&gt; "employer" OR PREV_SETTINGS &gt;= 2' ShowCondition='ROLE = "employer" AND PREV_SETTINGS &lt; 2' />
         <Control Id="ChangeDataFolder" Type="PushButton" X="290" Y="76" Width="56" Height="17" Text="!(loc.InstallDirDlgChange)" HideCondition='ROLE &lt;&gt; "employer" OR PREV_SETTINGS &gt;= 2' ShowCondition='ROLE = "employer" AND PREV_SETTINGS &lt; 2'>
@@ -383,7 +383,7 @@
         <Control Id="NoFirewallText" Type="Text" X="25" Y="104" Width="320" Height="48" NoPrefix="yes"
                  Text="Installed only for you, Timesheet can't add the Windows Firewall rule employees need (it requires administrator rights). Windows asks when the server first starts: allow both private and public networks. Or go Back and install for all users."
                  HideCondition='ROLE &lt;&gt; "employer" OR NOT MSIINSTALLPERUSER' ShowCondition='ROLE = "employer" AND MSIINSTALLPERUSER' />
-        <Control Id="DataFolderLabel" Type="Text" X="25" Y="160" Width="320" Height="12" NoPrefix="yes" Text="D&amp;atabase folder (employees, timesheets, server certificate):"
+        <Control Id="DataFolderLabel" Type="Text" X="25" Y="160" Width="320" Height="12" NoPrefix="yes" Text="Database folder (employees, timesheets, server certificate):"
                  HideCondition='ROLE &lt;&gt; "employer"' ShowCondition='ROLE = "employer"' />
         <Control Id="DataFolder" Type="PathEdit" X="25" Y="174" Width="260" Height="18" Property="DATAFOLDER" HideCondition='ROLE &lt;&gt; "employer"' ShowCondition='ROLE = "employer"' />
         <Control Id="ChangeDataFolder" Type="PushButton" X="290" Y="174" Width="56" Height="17" Text="!(loc.InstallDirDlgChange)" HideCondition='ROLE &lt;&gt; "employer"' ShowCondition='ROLE = "employer"'>
