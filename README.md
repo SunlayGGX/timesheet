@@ -1,6 +1,6 @@
 # Timesheet
 
-**[Download for Windows (v0.2.6)](https://sunlayggx.github.io/timesheet/)**
+**[Download for Windows (v0.2.7)](https://sunlayggx.github.io/timesheet/)**
 
 Desktop app for weekly timesheets. You pick a role on each PC the first time the app opens.
 
@@ -20,8 +20,8 @@ Uninstall from **Settings › Apps** or **Programs and Features**. Uninstalling 
 
 Silent install (IT deployment). A silent install is for all users (run it elevated); `MSIINSTALLPERUSER=1` installs only for the current user, with no administrator rights. Updating a per-user copy silently also needs `MSIINSTALLPERUSER=1`:
 ```
-msiexec /i Timesheet-0.2.6-x64.msi /qn ROLE=employer
-msiexec /i Timesheet-0.2.6-x64.msi /qn ROLE=employee MSIINSTALLPERUSER=1 DESKTOP_SHORTCUT=""
+msiexec /i Timesheet-0.2.7-x64.msi /qn ROLE=employer
+msiexec /i Timesheet-0.2.7-x64.msi /qn ROLE=employee MSIINSTALLPERUSER=1 DESKTOP_SHORTCUT=""
 ```
 `INSTALLFOLDER="D:\Apps\Timesheet\"` picks the app folder; `DATAFOLDER="D:\TimesheetData\"` the employer's database folder (left out: each Windows user's `%APPDATA%\Timesheet`); `FIREWALL_RULE=""` skips the firewall rule (all-users employer only). An update always keeps the scope of the installed copy.
 
@@ -63,8 +63,10 @@ A week goal shows above the week; day goals show when hovering a day (a flag mar
 - **Enter** / **Tab**: hours → justification → hours of the next line of the same day (Shift goes back). **Alt+Enter**: new line inside a justification.
 - **↓** / **↑**: the blank line of the next / previous day, across weeks.
 - **Delete** at the end of a field (nothing after the caret): erases the line. Right-click a line: **Copy line**, **Paste line**, **Erase line**.
-- **Ctrl+Z** / **Ctrl+Y** (or Ctrl+Shift+Z): undo / redo. Submissions can't be undone, only recalled.
+- **Ctrl+Z** / **Ctrl+Y**: undo / redo. Submissions can't be undone, only recalled.
 - **Alt+←** / **Alt+→**: change week.
+- **Space** (when not typing in a field): pause / resume the timer. A paused timer stops counting; the paused time is not logged.
+- Every shortcut above (except Enter, Tab and the arrows), plus Cut / Copy / Paste, can be changed or removed in **Settings → Keyboard shortcuts**. Each action takes one combination; giving it to another action takes it from the first. A key without Ctrl or Alt does nothing while typing in a field.
 
 ## Offline and sync
 - The employee app always works from its local copy (`local.json`). Every action — typing a line, the timer, submit, recall — is saved there first.

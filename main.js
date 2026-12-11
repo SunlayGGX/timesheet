@@ -180,7 +180,7 @@ handle('pickDir', async () => (await dialog.showOpenDialog(win, { properties: ['
 handle('openPath', p => { fs.mkdirSync(p, { recursive: true }); return shell.openPath(p); });
 handle('showFile', p => shell.showItemInFolder(p));
 handle('copy', text => clipboard.writeText(text));
-handle('edit', act => { if (act === 'cut' || act === 'paste') win.webContents[act](); }); // right-click menu, on the focused field
+handle('edit', act => { if (['cut', 'copy', 'paste'].includes(act)) win.webContents[act](); }); // right-click menu and rebound keys, on the focused field
 handle('relaunch', () => { app.relaunch(); app.exit(0); });
 
 // Updates: the latest GitHub release and its latest.json (update.js). Releases without latest.json (before 0.2.1) can

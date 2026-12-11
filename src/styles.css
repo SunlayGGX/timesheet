@@ -193,6 +193,19 @@ p { margin: 8px 0; }
 .stop { width: 26px; height: 26px; flex: none; display: grid; place-items: center; border: 0; border-radius: 50%; background: var(--bad-dot); color: #fff; transition: background .12s; }
 .stop:hover { background: #dc2626; }
 .stop .i { width: 11px; height: 11px; }
+.stop.pause { background: rgba(255, 255, 255, .14); }
+.stop.pause:hover { background: rgba(255, 255, 255, .26); }
+.timer.paused .rec { animation: none; background: #9aa3b2; }
+.timer.paused .t-time { color: #9aa3b2; }
+
+.keys summary { margin: 20px 0 4px; font-size: 11px; font-weight: 650; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); cursor: pointer; }
+.keys h4 { margin: 12px 0 2px; font-size: 12px; font-weight: 600; color: var(--muted); }
+.key-row { display: flex; align-items: center; gap: 6px; padding: 2px 0; }
+.key-row > span { flex: 1; }
+.key-row .kbd { min-width: 128px; justify-content: center; font-variant-numeric: tabular-nums; }
+.key-row .icon-btn { width: 28px; height: 28px; }
+.key-row .icon-btn .i { width: 14px; height: 14px; }
+.key-row .icon-btn:disabled { visibility: hidden; }
 
 .sync { display: inline-flex; align-items: center; gap: 6px; height: 30px; padding: 0 8px; border: 0; border-radius: 8px; background: none; color: var(--muted); font-size: 12px; }
 .sync:hover { background: var(--hover); }

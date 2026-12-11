@@ -10,6 +10,7 @@ const P = {
   right: '<path d="M9 18l6-6-6-6"/>',
   play: '<path d="M7 4.5v15l12.5-7.5z" fill="currentColor" stroke="none"/>',
   stop: '<rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" stroke="none"/>',
+  pause: '<rect x="6" y="5" width="4" height="14" rx="1" fill="currentColor" stroke="none"/><rect x="14" y="5" width="4" height="14" rx="1" fill="currentColor" stroke="none"/>',
   x: '<path d="M18 6L6 18M6 6l12 12"/>',
   check: '<path d="M20 6L9 17l-5-5"/>',
   send: '<path d="M22 2L11 13M22 2l-7 20-4-9-9-4z"/>',
@@ -50,9 +51,9 @@ const when = iso => (iso ? new Date(iso).toLocaleString('en', { month: 'short', 
 const initials = name => name.split(/\s+/).filter(Boolean).map(w => w[0]).join('').slice(0, 2).toUpperCase();
 const STATUS = { draft: 'Draft', submitted: 'Submitted', approved: 'Approved', rejected: 'Returned' };
 const REQ = { pending: ['submitted', 'Waiting'], approved: ['approved', 'Approved'], refused: ['rejected', 'Refused'] };
-const DEL = `<button class="del" tabindex="-1" title="Erase line (Delete)" aria-label="Erase line">${ico('x')}</button>`;
-const NOTE = (v = '') => `<textarea class="cell note" data-col="n" rows="1" maxlength="2000" placeholder="${v ? '' : 'Add a line…'}" aria-label="Justification (Alt+Enter: new line)">${esc(v)}</textarea>`;
-const GHOST = `<td><input class="cell hours" data-col="h" placeholder="0:00" aria-label="Hours"></td><td>${NOTE()}</td><td></td>`;
+const DEL = () => `<button class="del" tabindex="-1" title="Erase line${keyHint('eraseLine')}" aria-label="Erase line">${ico('x')}</button>`;
+const NOTE = (v = '') => `<textarea class="cell note" data-col="n" rows="1" maxlength="2000" placeholder="${v ? '' : 'Add a line…'}" aria-label="Justification${key('newLine') ? ` (${key('newLine')}: new line)` : ''}">${esc(v)}</textarea>`;
+const GHOST = () => `<td><input class="cell hours" data-col="h" placeholder="0:00" aria-label="Hours"></td><td>${NOTE()}</td><td></td>`;
 
 let local, db = null, empId = null, ws = L.mondayOf(L.today()), online = null, pushTimer, pushing = false, lastDay = L.today(), pushError = '';
 let clip = null, shownWeek = null; // copied line: { minutes, note }; week the grid last showed
@@ -138,6 +139,8 @@ function renderHeader() {
   $('#homeBtn').hidden = $('#reviewBtn').hidden = !emp;
   $('#homeBtn').classList.toggle('on', atHome());
   $('.weeknav').hidden = atHome();
+  $('#prevBtn').title = `Previous week${keyHint('prevWeek')}`;
+  $('#nextBtn').title = `Next week${keyHint('nextWeek')}`;
   $('#syncBtn').hidden = $('#timer').hidden = emp;
   renderDebt();
   if (emp) {
@@ -267,7 +270,7 @@ function renderGrid() {
       ...dayAuto.map(e => [` data-auto="${esc(e.id)}"`, readLine(e, false)]),
       ...rows.map(e => [` data-id="${esc(e.id)}"`, open && !e.kind ? editLine(e) : readLine(e, open && e.kind !== 'vacation')]),
     ];
-    if (open) lines.push([' class="ghost"', GHOST]);
+    if (open) lines.push([' class="ghost"', GHOST()]);
     if (!lines.length) lines.push(['', '<td class="ro r muted">—</td><td class="ro"></td><td></td>']);
     const total = L.worked([...rows, ...dayAuto]), weekend = L.fromISO(d).getDay() % 6 === 0;
     const g = doc.goals?.days?.[d] ?? {};
@@ -292,11 +295,11 @@ function renderGrid() {
     el?.setSelectionRange(...focus.sel);
   }
 }
-const editLine = e => `<td><input class="cell hours" data-col="h" value="${L.fmt(e.minutes)}" aria-label="Hours"></td><td>${NOTE(e.note)}</td><td>${DEL}</td>`;
+const editLine = e => `<td><input class="cell hours" data-col="h" value="${L.fmt(e.minutes)}" aria-label="Hours"></td><td>${NOTE(e.note)}</td><td>${DEL()}</td>`;
 const kindTag = e => (e.kind ? `<span class="kind k-${e.kind}">${L.KIND_LABEL[e.kind]}</span>` : '');
 function readLine(e, erasable) {
   const label = L.KIND_LABEL[e.kind] ?? '', text = label && e.note.startsWith(label) ? e.note.slice(label.length).replace(/^ — /, '') : e.note;
-  return `<td class="ro r num">${L.fmt(e.minutes)}</td><td class="ro note-ro">${kindTag(e)}${esc(text) || (e.kind ? '' : '<span class="muted">—</span>')}</td><td>${erasable ? DEL : ''}</td>`;
+  return `<td class="ro r num">${L.fmt(e.minutes)}</td><td class="ro note-ro">${kindTag(e)}${esc(text) || (e.kind ? '' : '<span class="muted">—</span>')}</td><td>${erasable ? DEL() : ''}</td>`;
 }
 
 function renderDayTotals() {
@@ -323,10 +326,10 @@ function bindGrid() {
       doc.entries.push(entry);
       tr.dataset.id = entry.id;
       tr.classList.remove('ghost');
-      tr.lastElementChild.innerHTML = DEL;
+      tr.lastElementChild.innerHTML = DEL();
       const ghost = document.createElement('tr');
       ghost.className = 'ghost';
-      ghost.innerHTML = GHOST;
+      ghost.innerHTML = GHOST();
       tr.after(ghost);
       tr.parentElement.querySelector('.day-cell').rowSpan++;
       for (const x of tr.querySelectorAll('[placeholder]')) x.placeholder = x.dataset.col === 'h' ? '0:00' : '';
@@ -362,10 +365,14 @@ function bindGrid() {
     const inp = e.target, col = inp.dataset?.col;
     if (!col) return;
     const tr = inp.closest('tr'), d = tr.parentElement.dataset.date;
-    if (e.key === 'Enter' && e.altKey && col === 'n') { // a new line inside the justification
+    if (pressed(e, 'newLine') && col === 'n') { // a new line inside the justification
       e.preventDefault();
       inp.setRangeText('\n', inp.selectionStart, inp.selectionEnd, 'end');
       inp.dispatchEvent(new Event('input', { bubbles: true }));
+    } else if (pressed(e, 'eraseLine') && tr.dataset.id
+      && (e.ctrlKey || e.altKey || e.metaKey || (inp.selectionStart === inp.selectionEnd && inp.selectionEnd === inp.value.length))) {
+      e.preventDefault(); // a plain key erases only with nothing after the caret, else it keeps its job in the field
+      eraseLine(tr.dataset.id, col);
     } else if ((e.key === 'Enter' || e.key === 'Tab') && !e.altKey && !e.ctrlKey) {
       e.preventDefault();
       nextField(inp, e.shiftKey ? -1 : 1);
@@ -374,9 +381,6 @@ function bindGrid() {
       if (col === 'n' && (e.key === 'ArrowDown' ? v.indexOf('\n', at) >= 0 : v.lastIndexOf('\n', at - 1) >= 0)) return;
       e.preventDefault();
       focusDay(d, e.key === 'ArrowDown' ? 1 : -1, col);
-    } else if (e.key === 'Delete' && tr.dataset.id && inp.selectionStart === inp.selectionEnd && inp.selectionEnd === inp.value.length) {
-      e.preventDefault(); // nothing to delete after the caret: erase the whole line
-      eraseLine(tr.dataset.id, col);
     }
   });
   grid.addEventListener('click', e => {
@@ -446,7 +450,7 @@ function dayMenu(e) {
   if (!isEmployer()) {
     if (entry) items.push(['Copy line', () => { clip = { minutes: entry.minutes, note: entry.note }; toast('Line copied'); }]);
     if (clip && open && (tr?.classList.contains('ghost') || (entry && !entry.kind))) items.push(['Paste line', () => pasteLine(d, entry)]);
-    if (entry && open && !entry.auto && entry.kind !== 'vacation') items.push(['Erase line', () => eraseLine(entry.id), 'Delete']);
+    if (entry && open && !entry.auto && entry.kind !== 'vacation') items.push(['Erase line', () => eraseLine(entry.id), key('eraseLine')]);
     if (items.length) items.push('-');
   }
   items.push(['Day goal…', () => editGoal(d)]);
@@ -555,16 +559,7 @@ function bindChrome() {
     const items = editItems(e.target);
     if (items.length) { e.preventDefault(); contextMenu(e.clientX, e.clientY, items); }
   });
-  addEventListener('keydown', e => {
-    if (!$('#modal').hidden || !local) return;
-    if (e.altKey && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
-      e.preventDefault();
-      goWeek(e.key === 'ArrowLeft' ? -7 : 7);
-    } else if (e.ctrlKey && !e.altKey && !isEmployer() && ['z', 'Z', 'y', 'Y'].includes(e.key)) {
-      e.preventDefault();
-      undo(e.key.toLowerCase() === 'y' || e.shiftKey);
-    }
-  });
+  addEventListener('keydown', onShortcut);
 }
 
 /* ---------- employee: sync with the employer ---------- */
@@ -732,24 +727,34 @@ function recallWeek() {
 /* ---------- employee: timer ---------- */
 
 function renderTimer() {
-  const t = local.timer;
+  const t = local.timer, p = t?.pausedAt;
   $('#timer').innerHTML = t
-    ? `<div class="timer running" title="${esc(t.note)}"><span class="rec"></span><span class="t-note">${esc(t.note)}</span><b class="t-time" id="tTime">${elapsed(t)}</b><button class="stop" id="stopBtn" title="Stop and add to ${day(t.date, { weekday: 'long' })}" aria-label="Stop timer">${ico('stop')}</button></div>`
+    ? `<div class="timer running${p ? ' paused' : ''}" title="${esc(t.note)}"><span class="rec"></span><span class="t-note">${esc(t.note)}</span><b class="t-time" id="tTime">${elapsed(t)}</b><button class="stop pause" id="pauseBtn" title="${p ? 'Resume' : 'Pause'}${keyHint('pause')}" aria-label="${p ? 'Resume timer' : 'Pause timer'}">${ico(p ? 'play' : 'pause')}</button><button class="stop" id="stopBtn" title="Stop and add to ${day(t.date, { weekday: 'long' })}" aria-label="Stop timer">${ico('stop')}</button></div>`
     : `<button class="btn timer-start" id="startBtn"${profile() ? '' : ' disabled'}>${ico('play')}<span class="lbl">Start timer</span></button>`;
   $('#startBtn')?.addEventListener('click', e => openTimerPop(e.currentTarget));
+  $('#pauseBtn')?.addEventListener('click', pauseTimer);
   $('#stopBtn')?.addEventListener('click', stopTimer);
+}
+
+function pauseTimer() {
+  const t = local.timer;
+  if (t.pausedAt) { t.start += Date.now() - t.pausedAt; delete t.pausedAt; }
+  else t.pausedAt = Date.now();
+  saveLocal();
+  renderTimer();
+  tick();
 }
 
 const pad2 = n => String(n).padStart(2, '0');
 function elapsed(t) {
-  const s = Math.max(0, Math.floor((Date.now() - t.start) / 1000));
+  const s = Math.floor(L.timerMs(t) / 1000);
   return `${Math.floor(s / 3600)}:${pad2(Math.floor(s / 60) % 60)}:${pad2(s % 60)}`;
 }
 
 function tick() {
   const t = local.timer, el = $('#tTime');
   if (t && el) el.textContent = elapsed(t);
-  document.title = t ? `● ${elapsed(t).slice(0, -3)} · ${t.note} — Timesheet` : 'Timesheet';
+  document.title = t ? `${t.pausedAt ? '❚❚' : '●'} ${elapsed(t).slice(0, -3)} · ${t.note} — Timesheet` : 'Timesheet';
   if (L.today() !== lastDay) { // midnight: yesterday is closed
     lastDay = L.today();
     closeDays();
@@ -787,7 +792,7 @@ function stopTimer() {
   tick();
   // shortcut: a session crossing midnight is booked entirely on the day it started; split it if that matters.
   const room = L.DAY_MAX - L.dayTotal(L.lines(profile(), w, local.cache.weeks[w], hol()), t.date);
-  const minutes = Math.min(room, Math.round((Date.now() - t.start) / 60000));
+  const minutes = Math.min(room, Math.round(L.timerMs(t) / 60000));
   if (minutes < 1) { saveLocal(); return toast(room < 1 ? 'That day already has 24 h — nothing recorded.' : 'Less than a minute — nothing recorded.'); }
   checkpoint(w);
   const entry = { id: crypto.randomUUID(), date: t.date, minutes, note: t.note };
@@ -952,10 +957,12 @@ function openEmployeeSettings() {
     <div class="status-line ${st[0]}"><span class="dot"></span><span>${st[1]}</span></div>
     <p class="hint">Everything you do is saved on this computer first and sent to your employer when connected.</p>
     ${themePicker()}
+    ${keysBlock()}
     ${updateBlock()}
     <div class="modal-actions"><button class="btn link" data-act="role">Switch role…</button><span class="spacer"></span><button class="btn" data-act="code">Change connection code</button><button class="btn primary" data-close autofocus>Done</button></div>`, { wide: true });
   el.onclick = async e => {
     pickTheme(e);
+    keysClick(e, el);
     updateClick(e, el);
     const act = e.target.closest('[data-act]')?.dataset.act;
     if (act === 'code') openConnect(false);
@@ -969,6 +976,75 @@ function openEmployeeSettings() {
       el.querySelector('.reqs').innerHTML = requestRows(local.cache.requests, true);
       toast('Request cancelled');
     }
+  };
+}
+
+/* ---------- keyboard shortcuts ---------- */
+
+// One combination per action, rebound in Settings. local.keys holds only what differs from the default; '' = no shortcut.
+const KEYS = { // id: [group, label, default, role (none = both)]
+  pause: ['Timer', 'Pause / resume the timer', 'Space', 'employee'],
+  undo: ['Editing', 'Undo', 'Ctrl+Z', 'employee'],
+  redo: ['Editing', 'Redo', 'Ctrl+Y', 'employee'],
+  cut: ['Editing', 'Cut', 'Ctrl+X'],
+  copy: ['Editing', 'Copy', 'Ctrl+C'],
+  paste: ['Editing', 'Paste', 'Ctrl+V'],
+  newLine: ['Editing', 'New line in a justification', 'Alt+Enter', 'employee'],
+  eraseLine: ['Editing', 'Erase the line', 'Delete', 'employee'],
+  prevWeek: ['Navigation', 'Previous week', 'Alt+Left'],
+  nextWeek: ['Navigation', 'Next week', 'Alt+Right'],
+};
+const NATIVE = { cut: 'Ctrl+X', copy: 'Ctrl+C', paste: 'Ctrl+V' }; // Chromium does these itself
+const key = id => local?.keys?.[id] ?? KEYS[id][2];
+const keyHint = id => (key(id) ? ` (${key(id)})` : '');
+const myKeys = () => Object.keys(KEYS).filter(id => !KEYS[id][3] || KEYS[id][3] === local.role);
+const comboOf = L.comboOf;
+const pressed = (e, id) => !!key(id) && comboOf(e) === key(id);
+
+function onShortcut(e) {
+  if (!local || e.defaultPrevented) return; // the grid already handled it (new line, erase line)
+  const combo = comboOf(e), id = myKeys().find(k => key(k) === combo);
+  if (!id) { if (Object.values(NATIVE).includes(combo)) e.preventDefault(); return; } // a native edit key the user moved or removed
+  if (NATIVE[id] === combo) return; // Chromium copies, cuts and pastes on its own default keys
+  const edit = id in NATIVE, plain = !e.ctrlKey && !e.altKey && !e.metaKey && !/^F\d+$/.test(e.code);
+  if (!edit && !$('#modal').hidden) return;
+  if (plain && e.target.closest('input, textarea, select, button, a, [contenteditable]')) return; // there the key types or presses
+  const run = { pause: local.timer && (() => !e.repeat && pauseTimer()), undo: () => undo(false), redo: () => undo(true), prevWeek: () => goWeek(-7), nextWeek: () => goWeek(7) }[id]
+    ?? (edit && (() => call('edit', id)));
+  if (!run) return;
+  e.preventDefault();
+  run();
+}
+
+function setKey(id, combo) {
+  const keys = (local.keys ??= {});
+  for (const other in KEYS) if (other !== id && combo && key(other) === combo) { keys[other] = ''; toast(`${combo} no longer does “${KEYS[other][1]}”.`); }
+  keys[id] = combo;
+  for (const k in keys) if (keys[k] === KEYS[k][2]) delete keys[k];
+  saveLocal();
+}
+
+// Settings section shared by both roles, folded by default.
+const keyRows = () => myKeys().map((id, i, all) => `${KEYS[id][0] !== KEYS[all[i - 1]]?.[0] ? `<h4>${KEYS[id][0]}</h4>` : ''}
+  <div class="key-row"><span>${KEYS[id][1]}</span><button type="button" class="btn sm kbd" data-key="${id}">${esc(key(id) || 'None')}</button><button type="button" class="icon-btn" data-unbind="${id}" title="Remove the shortcut" aria-label="Remove the shortcut of ${KEYS[id][1]}"${key(id) ? '' : ' disabled'}>${ico('x')}</button></div>`).join('');
+const keysBlock = () => `<details class="keys"><summary>Keyboard shortcuts</summary>
+  <p class="hint">Click a shortcut and press the keys you want; Escape cancels. A key without Ctrl or Alt does nothing while you type in a field.</p>
+  <div class="key-list">${keyRows()}</div><button type="button" class="btn link" data-act="resetKeys">Reset to defaults</button></details>`;
+function keysClick(e, el) {
+  const b = e.target.closest('button');
+  const refresh = id => { el.querySelector('.key-list').innerHTML = keyRows(); render(); if (id) el.querySelector(`[data-key="${id}"]`).focus(); };
+  if (b?.dataset.unbind) { setKey(b.dataset.unbind, ''); refresh(); }
+  if (b?.dataset.act === 'resetKeys') { delete local.keys; saveLocal(); refresh(); }
+  if (!b?.dataset.key) return;
+  const id = b.dataset.key, done = () => { b.onkeydown = b.onblur = null; refresh(id); };
+  b.textContent = 'Press keys…';
+  b.onblur = () => { b.onkeydown = b.onblur = null; b.textContent = key(id) || 'None'; };
+  b.onkeydown = k => {
+    k.preventDefault(); // also keeps Space and Enter from pressing the button again
+    k.stopPropagation(); // Escape must not close Settings
+    if (['Shift', 'Control', 'Alt', 'Meta'].includes(k.key)) return; // wait for the key itself
+    if (k.key !== 'Escape') setKey(id, comboOf(k));
+    done();
   };
 }
 
@@ -1233,12 +1309,14 @@ function openEmployerSettings() {
     <div class="update-row" style="margin-top:8px"><button class="btn sm" data-act="export">Export backup…</button><button class="btn sm" data-act="import">Import backup…</button>
       <span class="hint">Encrypted copy of everything, to restore it or move to another PC.</span></div>
     ${themePicker()}
+    ${keysBlock()}
     ${updateBlock()}
     <div class="err"></div>
     <div class="modal-actions"><button class="btn link" data-act="role">Switch role…</button><span class="spacer"></span><button class="btn" data-close>Cancel</button><button class="btn primary" data-act="save">Save</button></div>`, { wide: true });
   el.querySelector('#sAdapter').onchange = e => { el.querySelector('#sHostRow').hidden = e.target.value !== 'custom'; };
   el.onclick = async e => {
     pickTheme(e);
+    keysClick(e, el);
     updateClick(e, el);
     const act = e.target.closest('[data-act]')?.dataset.act;
     if (act === 'browse') { const d = await call('pickDir'); if (d) el.querySelector('#sExport').value = d; }
@@ -1451,7 +1529,7 @@ function editItems(t) {
   const text = f ? (f.selectionStart == null ? f.value : f.value.slice(f.selectionStart, f.selectionEnd)) : String(getSelection());
   if (!f && !text) return [];
   const editable = f && !f.readOnly && !f.disabled, run = act => () => { f.focus(); call('edit', act); };
-  return [['Cut', editable && run('cut'), 'Ctrl+X', !editable || !text], ['Copy', () => call('copy', text), 'Ctrl+C', !text], ['Paste', editable && run('paste'), 'Ctrl+V', !editable]];
+  return [['Cut', editable && run('cut'), key('cut'), !editable || !text], ['Copy', () => call('copy', text), key('copy'), !text], ['Paste', editable && run('paste'), key('paste'), !editable]];
 }
 
 // items: [label, action, hint?, disabled?] or '-' for a separator.

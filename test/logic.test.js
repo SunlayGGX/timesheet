@@ -168,3 +168,24 @@ test('contract changes: each day owes the contract in force, leave is prorated o
   assert.equal(L.balances(emp, {}, [], '2026-12-15').illness, Math.round(16 * 60 * 343 / 365));
   assert.equal(L.debtLevel(33 * 60, emp), 'bad'); // more than one week of the current 32 h contract
 });
+
+test('timerMs freezes while paused and resumes where it stopped', () => {
+  const t = { start: 1000 };
+  assert.equal(L.timerMs(t, 61000), 60000);
+  t.pausedAt = 61000;
+  assert.equal(L.timerMs(t, 999000), 60000);
+  t.start += 121000 - t.pausedAt; delete t.pausedAt; // resume 1 min later
+  assert.equal(L.timerMs(t, 181000), 120000);
+});
+
+test('comboOf names a key press the same way whatever the layout', () => {
+  const k = (key, code, mods = {}) => L.comboOf({ key, code, ...mods });
+  assert.equal(k(' ', 'Space'), 'Space');
+  assert.equal(k('z', 'KeyZ', { ctrlKey: true }), 'Ctrl+Z');
+  assert.equal(k('z', 'KeyW', { ctrlKey: true }), 'Ctrl+Z'); // AZERTY: the key printed Z sits where QWERTY has W
+  assert.equal(k('Z', 'KeyZ', { ctrlKey: true, shiftKey: true }), 'Ctrl+Shift+Z');
+  assert.equal(k('!', 'Digit1', { shiftKey: true }), 'Shift+1');
+  assert.equal(k('ArrowLeft', 'ArrowLeft', { altKey: true }), 'Alt+Left');
+  assert.equal(k('€', 'KeyE', { ctrlKey: true, altKey: true }), 'Ctrl+Alt+E'); // AltGr
+  assert.equal(k('F8', 'F8'), 'F8');
+});

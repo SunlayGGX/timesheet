@@ -268,6 +268,14 @@
     return false;
   }
 
+  // Running timer { start, pausedAt? }: time counted so far. Resume moves start forward by the paused span.
+  const timerMs = (t, now = Date.now()) => Math.max(0, (t.pausedAt ?? now) - t.start);
+
+  // A key press as "Ctrl+Shift+P", "Space", "Alt+Left": the same string records a shortcut and matches it. Letters as printed
+  // on the key (Ctrl+Z on AZERTY too), everything else by position (e.code), so Shift or AltGr do not change it.
+  const comboOf = e => [e.ctrlKey && 'Ctrl', e.altKey && 'Alt', e.shiftKey && 'Shift', e.metaKey && 'Win',
+    /^[a-z]$/i.test(e.key) ? e.key.toUpperCase() : e.code.replace(/^(?:Key|Digit|Arrow)/, '')].filter(Boolean).join('+');
+
   const slug = s => s.normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]+/gi, '-')
     .replace(/^-+|-+$/g, '').toLowerCase() || 'employee';
 
@@ -277,6 +285,6 @@
     contracts, startOf, contractAt, currentContract, isWorkingDay, dailyShare, dueThrough, weekDue, dueSoFar, holidayLines, lines,
     weekStatus, normalizeWeek, dayLocked, dayApproved, submitThrough, roundDay,
     debt, debtLevel, limitLevel, BUCKETS, KIND_LABEL, contractYear, balances, vacationReminderFrom,
-    cleanEntries, exportJSON, toCSV, slug, isNewer,
+    cleanEntries, exportJSON, toCSV, slug, isNewer, timerMs, comboOf,
   };
 });
