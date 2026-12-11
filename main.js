@@ -1,4 +1,4 @@
-const { app, BrowserWindow, ipcMain, dialog, shell, clipboard, nativeTheme, powerMonitor } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, clipboard, nativeTheme, powerMonitor, Tray, Menu } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -16,6 +16,7 @@ if (process.env.TIMESHEET_DATA_DIR) app.setPath('userData', path.resolve(process
 app.setAppUserModelId('app.timesheet.desktop');
 
 let win, local, db, server, serverError = null;
+let tray, quitting = false, asking = false;
 // Employer database folder (database.json, certificate.json): DataDir in setup.ini, picked in the installer, or the app's data folder.
 let dataDir;
 
@@ -163,6 +164,55 @@ function createWindow() {
   win.webContents.on('will-navigate', e => e.preventDefault());
   win.once('ready-to-show', () => win.show());
   win.loadFile(path.join(__dirname, 'src', 'index.html'));
+  win.on('close', e => {
+    if (quitting) return;
+    e.preventDefault();
+    if (!asking) askClose();
+  });
+  // Only the user's close asks. A bare WM_CLOSE (the installer closing the app for an update: see installer/Timesheet.wxs) or
+  // Windows shutting down closes it at once; a running timer is kept in local.json and goes on after the restart.
+  // The X button closes the window without any message; Alt+F4 and the taskbar's Close send SC_CLOSE, then WM_CLOSE.
+  let sysClose = false;
+  win.hookWindowMessage(0x0112, w => { if ((w.readUInt32LE(0) & 0xfff0) === 0xf060) sysClose = true; }); // WM_SYSCOMMAND SC_CLOSE
+  win.hookWindowMessage(0x0010, () => { if (!sysClose) quitting = true; sysClose = false; }); // WM_CLOSE
+  win.on('query-session-end', () => { quitting = true; });
+}
+
+async function askClose() {
+  asking = true;
+  const timer = local.data.role === 'employee' && local.data.timer;
+  const { response } = await dialog.showMessageBox(win, {
+    type: 'question', title: 'Timesheet', noLink: true, defaultId: 0, cancelId: 2,
+    buttons: ['Keep running in the background', 'Quit', 'Cancel'],
+    message: 'Quit Timesheet or keep it running in the background?',
+    detail: `In the background it waits in the notification area, by the clock: click its icon to come back.${timer ? '\nQuitting stops the timer and records its time.' : ''}`,
+  }).finally(() => { asking = false; });
+  if (response === 0) toBackground();
+  if (response === 1) quit();
+}
+
+function toBackground() {
+  win.hide();
+  if (!tray) {
+    tray = new Tray(app.isPackaged ? path.join(process.resourcesPath, 'icon.ico') : path.join(__dirname, 'build', 'icon.ico'));
+    tray.setToolTip('Timesheet');
+    tray.setContextMenu(Menu.buildFromTemplate([{ label: 'Open Timesheet', click: showWindow }, { label: 'Quit', click: quit }]));
+    tray.on('click', showWindow);
+  }
+}
+
+function showWindow() {
+  if (!win) return;
+  win.show();
+  if (win.isMinimized()) win.restore();
+  win.focus();
+}
+
+// The page stops the timer, saves and sends what it can to the employer, then answers 'quit'; it gets 10 s for that.
+function quit() {
+  win.hide();
+  send('quit');
+  setTimeout(() => { quitting = true; app.quit(); }, 10000);
 }
 
 const handle = (channel, fn) => ipcMain.handle(channel, (_e, ...args) => fn(...args));
@@ -182,6 +232,7 @@ handle('showFile', p => shell.showItemInFolder(p));
 handle('copy', text => clipboard.writeText(text));
 handle('edit', act => { if (['cut', 'copy', 'paste'].includes(act)) win.webContents[act](); }); // right-click menu and rebound keys, on the focused field
 handle('relaunch', () => { app.relaunch(); app.exit(0); });
+handle('quit', () => { quitting = true; app.quit(); });
 
 // Updates: the latest GitHub release and its latest.json (update.js). Releases without latest.json (before 0.2.1) can
 // only be downloaded from their page. TIMESHEET_UPDATE_DIR: a folder with latest.json and the MSI, for testing.
@@ -479,7 +530,7 @@ handle('db:import', (file, key, apply) => {
 
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
-  app.on('second-instance', (_e, argv) => { if (win?.isMinimized()) win.restore(); win?.focus(); const r = updateResult(argv); if (r) send('update-done', r); });
+  app.on('second-instance', (_e, argv) => { showWindow(); const r = updateResult(argv); if (r) send('update-done', r); });
   app.whenReady().then(() => {
     local = store('local.json', { role: null, server: null, cache: { employee: null, weeks: {} }, dirty: {}, timer: null });
     if (!local.data.role) { // role picked in the MSI installer (setup.ini next to the exe) skips the first-run role screen

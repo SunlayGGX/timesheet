@@ -1,7 +1,7 @@
 {
   "name": "timesheet",
   "productName": "Timesheet",
-  "version": "0.2.9",
+  "version": "0.3.0",
   "description": "Weekly timesheets with hours debt, a timer and employer approval",
   "author": "SunlayGGX",
   "private": true,
@@ -39,6 +39,9 @@
       "backup.js",
       "update.js",
       "src/**"
+    ],
+    "extraResources": [
+      { "from": "build/icon.ico", "to": "icon.ico" }
     ],
     "win": {
       "target": "dir",

@@ -13,7 +13,7 @@
     <MajorUpgrade AllowSameVersionUpgrades="yes" DowngradeErrorMessage="A newer version of [ProductName] is already installed." />
     <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
 
-    <!-- Close a running Timesheet (same as clicking its X) before Windows Installer checks for files in use:
+    <!-- Close a running Timesheet (WM_CLOSE: the app then quits without asking, see main.js) before Windows Installer checks for files in use:
          Electron ignores Restart Manager's close request, so the files would stay locked and Windows would ask for a reboot.
          The app saves every change to disk as it happens, so closing it loses nothing. -->
     <util:CloseApplication Id="CloseTimesheet" Target="Timesheet.exe" CloseMessage="yes" RebootPrompt="no" />

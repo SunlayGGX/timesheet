@@ -83,6 +83,13 @@ const goWeek = n => { ws = L.addDays(ws, n); render(); };
   if (local.role) start(); else chooseRole();
   const updated = await call('update:result'); // started again after an update
   if (updated) toast(updated.message, updated.ok ? 'good' : 'bad', 10000);
+  window.api.onQuit(async () => { // closing from the dialog or the tray icon: the timer's time goes in the sheet first
+    if (local?.timer) stopTimer();
+    await saveLocal();
+    clearTimeout(pushTimer);
+    if (local?.role === 'employee') await pushDirty();
+    call('quit');
+  });
   window.api.onUpdateDone(r => { toast(r.message, r.ok ? 'good' : 'bad', 10000); const m = $('.update-msg'); if (m) m.textContent = ''; }); // update cancelled while open
 })();
 
