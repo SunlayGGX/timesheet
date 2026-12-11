@@ -170,9 +170,13 @@ function renderGoal() {
   el.hidden = !p;
   if (!p) return;
   const g = weekDoc().goals?.week ?? {}, mine = isEmployer() ? 'employer' : 'employee';
-  const part = (who, label) => (g[who] ? `<span class="goal-part"><small>${label}</small>${esc(g[who])}</span>` : '');
-  el.innerHTML = `${ico('flag')}<b>Week goal</b>${part('employer', isEmployer() ? 'You' : 'Employer')}${part('employee', isEmployer() ? esc(p.name) : 'You')}` +
-    `${g.employer || g.employee ? '' : '<span class="muted">None set</span>'}<span class="spacer"></span><button class="btn link" data-act="weekGoal">${g[mine] ? 'Edit your goal' : 'Set your goal'}</button>`;
+  const parts = [['employer', isEmployer() ? 'You' : 'Employer'], ['employee', isEmployer() ? p.name : 'You']].filter(([who]) => g[who]);
+  el.innerHTML = `${ico('flag')}<b>Week goal</b>` +
+    (parts.length ? `<span class="goal-text">${parts.map(([who, label]) => `<span class="goal-part"><small>${esc(label)}</small>${esc(g[who])}</span>`).join('')}</span>` : '<span class="muted">None set</span>') +
+    `<span class="spacer"></span><button class="btn link" data-act="weekGoal">${g[mine] ? 'Edit your goal' : 'Set your goal'}</button>`;
+  const box = el.querySelector('.goal-text');
+  // Full text as a tooltip only when it overflows its 4 lines; checked on hover since a resize changes that.
+  if (box) box.onmouseenter = () => { box.title = box.scrollHeight > box.clientHeight ? parts.map(([who, label]) => `${label}: ${g[who]}`).join('\n') : ''; };
 }
 
 function renderSummary() {

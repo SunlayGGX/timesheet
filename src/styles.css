@@ -368,9 +368,10 @@ tr:hover .del, tr:focus-within .del { opacity: 1; }
 /* ---------- 0.1: goals, leave, holidays, day states, menus ---------- */
 .goalbar { flex: none; display: flex; align-items: center; gap: 10px; padding: 10px 16px; font-size: 13px; }
 .goalbar > .i { color: var(--accent); }
-.goalbar b { font-weight: 650; }
-.goal-part { display: inline-flex; align-items: baseline; gap: 6px; padding: 3px 10px; border-radius: 99px; background: var(--hover); max-width: 420px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.goal-part small { color: var(--muted); font-size: 11px; font-weight: 650; text-transform: uppercase; letter-spacing: .04em; }
+.goalbar b { font-weight: 650; white-space: nowrap; }
+.goal-text { min-width: 0; padding: 3px 10px; border-radius: 12px; background: var(--hover); line-height: 1.4; max-height: calc(4lh + 6px); overflow-y: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.goal-part + .goal-part { margin-left: 14px; }
+.goal-part small { margin-right: 6px; color: var(--muted); font-size: 11px; font-weight: 650; text-transform: uppercase; letter-spacing: .04em; }
 .goal-dot .i { width: 12px; height: 12px; color: var(--accent); }
 .bal { display: flex; align-items: center; gap: 6px; margin-top: 8px; font-size: 12.5px; color: var(--label); }
 .bal .i { width: 14px; height: 14px; color: var(--warn-dot); }

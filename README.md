@@ -1,6 +1,6 @@
 # Timesheet
 
-**[Download for Windows (v0.2.5)](https://sunlayggx.github.io/timesheet/)**
+**[Download for Windows (v0.2.6)](https://sunlayggx.github.io/timesheet/)**
 
 Desktop app for weekly timesheets. You pick a role on each PC the first time the app opens.
 
@@ -20,8 +20,8 @@ Uninstall from **Settings › Apps** or **Programs and Features**. Uninstalling 
 
 Silent install (IT deployment). A silent install is for all users (run it elevated); `MSIINSTALLPERUSER=1` installs only for the current user, with no administrator rights. Updating a per-user copy silently also needs `MSIINSTALLPERUSER=1`:
 ```
-msiexec /i Timesheet-0.2.5-x64.msi /qn ROLE=employer
-msiexec /i Timesheet-0.2.5-x64.msi /qn ROLE=employee MSIINSTALLPERUSER=1 DESKTOP_SHORTCUT=""
+msiexec /i Timesheet-0.2.6-x64.msi /qn ROLE=employer
+msiexec /i Timesheet-0.2.6-x64.msi /qn ROLE=employee MSIINSTALLPERUSER=1 DESKTOP_SHORTCUT=""
 ```
 `INSTALLFOLDER="D:\Apps\Timesheet\"` picks the app folder; `DATAFOLDER="D:\TimesheetData\"` the employer's database folder (left out: each Windows user's `%APPDATA%\Timesheet`); `FIREWALL_RULE=""` skips the firewall rule (all-users employer only). An update always keeps the scope of the installed copy.
 
