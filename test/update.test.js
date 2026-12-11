@@ -45,3 +45,32 @@ test('update: result messages', () => {
   assert.match(U.resultMessage('cancelled', '1.0.0', 'x').message, /nothing was changed/);
   assert.match(U.resultMessage('1603', '1.0.0', String.raw`C:\log.txt`).message, /error 1603.*C:\\log\.txt/);
 });
+
+test('update: quit installs without restarting; background and the start watch go with a restart', () => {
+  const base = { msi: String.raw`C:\x.msi`, exe: String.raw`C:\t.exe`, log: String.raw`C:\l.txt`, perUser: true };
+  const watch = { version: '1.2.0', marker: String.raw`C:\B\started.txt`, revert: String.raw`C:\B\revert.ps1` };
+  const quit = U.installScript({ ...base, relaunch: false, watch });
+  assert.doesNotMatch(quit, /Start-Process -FilePath 'C:\\t\.exe'/);
+  assert.doesNotMatch(quit, /revert\.ps1/); // nothing started: nothing to watch
+  const bg = U.installScript({ ...base, background: true, watch });
+  assert.match(bg, /--update-result=\$code --background"/);
+  assert.match(bg, /Remove-Item -LiteralPath 'C:\\B\\started\.txt'/); // before the install: only the new version writes it
+  assert.match(bg, /-eq '1\.2\.0'/);
+  assert.match(bg, /& 'C:\\B\\revert\.ps1' -Auto/);
+  for (const script of [quit, bg]) {
+    const parse = `$e=$null;[void][System.Management.Automation.Language.Parser]::ParseInput([Text.Encoding]::Unicode.GetString([Convert]::FromBase64String('${U.encodeScript(script)}')),[ref]$null,[ref]$e);$e.Count`;
+    assert.equal(execFileSync('powershell.exe', ['-NoProfile', '-Command', parse]).toString().trim(), '0');
+  }
+});
+
+test('update: backups keep the running version and the 2 before it, never a newer one', () => {
+  assert.deepEqual(U.backupsToRemove(['0.3.9', '0.4.0', '0.4.1', '0.5.0', '0.5.1', '0.10.0'], '0.5.0').sort(), ['0.10.0', '0.3.9', '0.5.1']);
+  assert.deepEqual(U.backupsToRemove(['0.4.1'], '0.5.0'), []);
+  assert.deepEqual(U.olderBackups(['0.4.0', '0.5.0', '0.4.1', '0.10.0'], '0.10.0'), ['0.5.0', '0.4.1', '0.4.0']); // numbers, not text
+});
+
+test('update: revert.ps1 is valid PowerShell', () => {
+  const file = require('node:path').join(__dirname, '..', 'installer', 'revert.ps1');
+  const parse = `$e=$null;[void][System.Management.Automation.Language.Parser]::ParseFile('${file}',[ref]$null,[ref]$e);$e.Count`;
+  assert.equal(execFileSync('powershell.exe', ['-NoProfile', '-Command', parse]).toString().trim(), '0');
+});

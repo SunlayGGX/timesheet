@@ -9,18 +9,39 @@ const settingsVersion = list => Math.max(1, ...list.map(s => s.since));
 const newOptions = (own, list, role) => list.filter(s => s.since > own && (!s.role || s.role === role))
   .sort((a, b) => a.since - b.since).flatMap(s => s.options);
 
+const q = s => `'${String(s).replace(/'/g, "''")}'`; // PowerShell single-quoted string
+
 // PowerShell run after the app hands over: silent install, then the app starts again and reports the result (msiexec exit
 // code, or "cancelled" when Windows' permission prompt was declined). A per-user install needs no administrator rights,
 // so no prompt; a per-machine one is elevated.
-function installScript({ msi, exe, log, perUser = false }) {
-  const q = s => `'${String(s).replace(/'/g, "''")}'`;
+// relaunch: false when the user quits (the update installs, the app stays closed). background: the app comes back in the
+// notification area. watch: { version, marker, revert }: the new version writes its version to `marker` once its window
+// is ready; if it hasn't within 2 minutes and isn't running any more, it didn't start: revert.ps1 goes back by itself.
+function installScript({ msi, exe, log, perUser = false, relaunch = true, background = false, watch = null }) {
   const args = `/i "${msi}" /qn /norestart ${perUser ? 'MSIINSTALLPERUSER=1' : 'MSIINSTALLPERUSER=""'} /l*v "${log}"`;
   return [
     "$code = 'cancelled'",
+    ...(watch ? [`Remove-Item -LiteralPath ${q(watch.marker)} -ErrorAction SilentlyContinue`] : []),
     `try { $p = Start-Process -FilePath 'msiexec.exe' -ArgumentList ${q(args)}${perUser ? '' : ' -Verb RunAs'} -Wait -PassThru; $code = $p.ExitCode } catch { }`,
-    `Start-Process -FilePath ${q(exe)} -ArgumentList "--update-result=$code"`,
+    ...(relaunch ? [`Start-Process -FilePath ${q(exe)} -ArgumentList "--update-result=$code${background ? ' --background' : ''}"`] : []),
+    ...(relaunch && watch ? [
+      "$ok = $true",
+      `if ($code -eq 0) { $ok = $false; for ($i = 0; $i -lt 60 -and -not $ok; $i++) { Start-Sleep 2; $ok = (Get-Content -LiteralPath ${q(watch.marker)} -ErrorAction SilentlyContinue) -eq ${q(watch.version)} } }`,
+      `if (-not $ok -and -not (Get-Process -Name Timesheet -ErrorAction SilentlyContinue)) { & ${q(watch.revert)} -Auto }`,
+    ] : []),
   ].join('\n');
 }
+
+// Backup installers to delete: those newer than the running version (one gone back from) and all but the 3 newest of
+// the others (the running version and the 2 before it). Versions as "x.y.z".
+const num = v => v.split('.').map(Number);
+const cmp = (a, b) => { const x = num(a), y = num(b); for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] - y[i]; return 0; };
+function backupsToRemove(versions, current) {
+  const kept = versions.filter(v => cmp(v, current) <= 0).sort((a, b) => cmp(b, a)).slice(0, 3);
+  return versions.filter(v => !kept.includes(v));
+}
+// Versions older than the running one that it can go back to, newest first.
+const olderBackups = (versions, current) => versions.filter(v => cmp(v, current) < 0).sort((a, b) => cmp(b, a));
 const encodeScript = s => Buffer.from(s, 'utf16le').toString('base64'); // for powershell -EncodedCommand
 // Arguments for the PowerShell the app starts: it only hands the script to a second, hidden PowerShell, which outlives the
 // app (Node kills its own children when it exits, and a fully detached PowerShell exits without running anything).
@@ -36,4 +57,4 @@ function resultMessage(code, version, log) {
   return { ok: false, message: `The update failed (error ${code}); nothing was changed. Details: ${log}` };
 }
 
-module.exports = { settingsVersion, newOptions, installScript, encodeScript, launchArgs, resultMessage };
+module.exports = { settingsVersion, newOptions, installScript, encodeScript, launchArgs, resultMessage, backupsToRemove, olderBackups, q };

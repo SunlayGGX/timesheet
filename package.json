@@ -1,7 +1,7 @@
 {
   "name": "timesheet",
   "productName": "Timesheet",
-  "version": "0.4.1",
+  "version": "0.5.0",
   "description": "Weekly timesheets with hours debt, a timer and employer approval",
   "author": "SunlayGGX",
   "private": true,
@@ -41,7 +41,8 @@
       "src/**"
     ],
     "extraResources": [
-      { "from": "build/icon.ico", "to": "icon.ico" }
+      { "from": "build/icon.ico", "to": "icon.ico" },
+      { "from": "installer/revert.ps1", "to": "revert.ps1" }
     ],
     "win": {
       "target": "dir",

@@ -90,6 +90,7 @@ const goWeek = n => { ws = L.addDays(ws, n); render(); };
     if (local?.role === 'employee') await pushDirty();
     call('quit');
   });
+  window.api.onUpdateAvailable(v => toast(`Timesheet ${v} is available: Settings → Updates.`, 'good', 10000));
   window.api.onUpdateDone(r => { toast(r.message, r.ok ? 'good' : 'bad', 10000); const m = $('.update-msg'); if (m) m.textContent = ''; }); // update cancelled while open
 })();
 
@@ -951,14 +952,31 @@ function pickTheme(e) {
   for (const x of b.parentElement.children) x.setAttribute('aria-checked', x === b);
 }
 
-// Settings block shared by both roles: check GitHub for a newer release and install it.
-const updateBlock = () => `<h3>Updates</h3><div class="update-row"><button class="btn sm" data-act="update">Check for updates</button><span class="update-msg muted"></span></div>`;
+// Settings block shared by both roles: check GitHub for a newer release and install it, automatic updates, going back to
+// the previous version (filled by backupsRow: only when its installer is saved). The welcome screen only checks.
+const updateBlock = (full = true) => `<h3>Updates</h3><div class="update-row"><button class="btn sm" data-act="update">Check for updates</button><span class="update-msg muted"></span></div>
+  ${full ? `<label class="check"><input type="checkbox" data-act="autoUpdate"${local.autoUpdate === false ? '' : ' checked'}><span>Install updates automatically <small class="muted">at a quiet moment: in the background with the computer idle, or when you quit</small></span></label>
+  <div class="update-row revert-row" hidden></div>` : ''}`;
+async function backupsRow(el) {
+  const b = await call('update:backups'), row = el.querySelector('.revert-row');
+  if (!row || !b.older.length) return;
+  row.hidden = false;
+  row.innerHTML = `<button class="btn sm" data-act="revert" data-v="${esc(b.older[0])}" data-from="${esc(b.current)}">Go back to version ${esc(b.older[0])}…</button><span class="hint">If this version doesn't work for you. Your timesheets and settings are kept.</span>`;
+}
 let updateInfo = null;
 async function updateClick(e, el) {
   const act = e.target.closest('[data-act]')?.dataset.act;
   const msg = () => el.querySelector('.update-msg') ?? $('#toasts'); // the settings dialog may be replaced by a confirmation
   if (act === 'getUpdate') return call('update:open');
   if (act === 'installUpdate') return installUpdate(msg);
+  if (act === 'autoUpdate') { local.autoUpdate = e.target.checked; return saveLocal(); }
+  if (act === 'revert') {
+    const { v, from } = e.target.closest('[data-v]').dataset;
+    if (!await confirmModal(`Go back to Timesheet ${esc(v)}?`, `<p>Timesheet closes, removes version ${esc(from)}, installs ${esc(v)} and reopens. Your timesheets and settings are kept.</p>
+      <p class="muted">Automatic updates skip ${esc(from)} and install the next newer version when it comes out.</p>`, 'Go back')) return;
+    toast(`Going back to ${v}: Timesheet closes and reopens in a moment.`, 'good', 10000);
+    return call('update:revert');
+  }
   if (act !== 'update') return;
   msg().textContent = 'Checking…';
   const r = (updateInfo = await call('update:check'));
@@ -1025,6 +1043,7 @@ function openEmployeeSettings() {
     ${keysBlock()}
     ${updateBlock()}
     <div class="modal-actions"><button class="btn link" data-act="role">Switch role…</button><span class="spacer"></span><button class="btn" data-act="code">Change connection code</button><button class="btn primary" data-close autofocus>Done</button></div>`, { wide: true });
+  backupsRow(el);
   el.onclick = async e => {
     pickTheme(e);
     keysClick(e, el);
@@ -1370,6 +1389,7 @@ function openEmployerSettings() {
     <div class="err"></div>
     <div class="modal-actions"><button class="btn link" data-act="role">Switch role…</button><span class="spacer"></span><button class="btn" data-close>Cancel</button><button class="btn primary" data-act="save">Save</button></div>`, { wide: true });
   el.querySelector('#sAdapter').onchange = e => { el.querySelector('#sHostRow').hidden = e.target.value !== 'custom'; };
+  backupsRow(el);
   el.onclick = async e => {
     pickTheme(e);
     keysClick(e, el);
@@ -1510,7 +1530,7 @@ function chooseRole() {
         <button class="role" data-role="employee">${ico('clock')}<b>I'm an employee</b><span>Log my hours, run the timer and send weekly timesheets to my employer.</span></button>
         <button class="role" data-role="employer">${ico('users')}<b>I'm the employer</b><span>Host the database, set contracts, review and approve timesheets.</span></button>
       </div>
-      <div class="welcome-update">${updateBlock()}</div>
+      <div class="welcome-update">${updateBlock(false)}</div>
     </div>`, { locked: true, wide: true });
   el.onclick = async e => {
     const role = e.target.closest('[data-role]')?.dataset.role;

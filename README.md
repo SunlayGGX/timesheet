@@ -1,6 +1,6 @@
 # Timesheet
 
-**[Download for Windows (v0.4.1)](https://sunlayggx.github.io/timesheet/)**
+**[Download for Windows (v0.5.0)](https://sunlayggx.github.io/timesheet/)**
 
 Desktop app for weekly timesheets. You pick a role on each PC the first time the app opens.
 
@@ -16,12 +16,12 @@ Run `Timesheet-<version>-x64.msi`. The wizard asks for:
 
 A Start menu shortcut is always created (Windows needs it for the app's notifications).
 
-Uninstall from **Settings › Apps** or **Programs and Features**. Uninstalling keeps your data (`%APPDATA%\Timesheet`, and the employer's database folder), so reinstalling picks up where you left off. Running a newer installer over an installed version shows a single **Update** page: the setup type, scope, folders, shortcuts and firewall choice are kept (**Change settings…** opens the wizard; the scope stays, since changing it would leave the old copy installed).
+Uninstall from **Settings › Apps** or **Programs and Features**. Uninstalling keeps your data (`%APPDATA%\Timesheet`, and the employer's database folder) and the saved installers (`%LOCALAPPDATA%\Timesheet\Backups`), so reinstalling picks up where you left off. To remove everything instead, choose **Modify** for Timesheet in Settings › Apps, then **Remove everything** (timesheets, settings, the employer database and certificate, the saved installers; exported files stay), or run `msiexec /x Timesheet-x.y.z-x64.msi PURGE=1`. Running a newer installer over an installed version shows a single **Update** page: the setup type, scope, folders, shortcuts and firewall choice are kept (**Change settings…** opens the wizard; the scope stays, since changing it would leave the old copy installed).
 
 Silent install (IT deployment). A silent install is for all users (run it elevated); `MSIINSTALLPERUSER=1` installs only for the current user, with no administrator rights. Updating a per-user copy silently also needs `MSIINSTALLPERUSER=1`:
 ```
-msiexec /i Timesheet-0.4.1-x64.msi /qn ROLE=employer
-msiexec /i Timesheet-0.4.1-x64.msi /qn ROLE=employee MSIINSTALLPERUSER=1 DESKTOP_SHORTCUT=""
+msiexec /i Timesheet-0.5.0-x64.msi /qn ROLE=employer
+msiexec /i Timesheet-0.5.0-x64.msi /qn ROLE=employee MSIINSTALLPERUSER=1 DESKTOP_SHORTCUT=""
 ```
 `INSTALLFOLDER="D:\Apps\Timesheet\"` picks the app folder; `DATAFOLDER="D:\TimesheetData\"` the employer's database folder (left out: each Windows user's `%APPDATA%\Timesheet`); `FIREWALL_RULE=""` skips the firewall rule (all-users employer only). An update always keeps the scope of the installed copy.
 
@@ -33,6 +33,8 @@ Settings › Updates › **Check for updates** compares the installed version wi
 - **Usual case:** **Install update** downloads the installer, checks it against the release's `latest.json` (SHA-256), and installs it with no wizard. Installed only for you, there is no Windows prompt at all; installed for all users, Windows asks for permission once. Timesheet then closes, updates and reopens, and says how it went. Declining the permission prompt changes nothing.
 - **An update that adds setup options:** the app warns that it won't be a silent restart and lists the options added since the installed version, every skipped version included. The installer opens on those options only; all earlier choices are kept. Cancelling it at any point leaves the installed version as it was.
 - Releases before 0.2.1 have no `latest.json`: the app only offers their download link.
+- **Automatic updates** (Settings › Updates, on by default): checked a minute after start and every 4 hours. Installed only for you, a silent update downloads quietly and installs at a quiet moment: when Timesheet is in the background and the computer has been idle for 15 minutes (it comes back in the background, a running timer goes on), or when you quit. Installed for all users, or with new setup options, you only get a notice.
+- **Going back:** the installers of the current version and the 2 before it are kept in `%LOCALAPPDATA%\Timesheet\Backups` (when none is saved yet, the app downloads the previous release's from GitHub), with a copy of the data from before each update. Settings › Updates › **Go back to version x.y.z…**, or the Start menu's **Timesheet - go back to the previous version** (which works even when Timesheet doesn't start), uninstalls the current version and reinstalls the previous one with the same setup choices. Timesheets and settings are kept. Automatic updates then skip the version left, until a newer one comes out. If an updated version doesn't start at all, the updater goes back by itself and says so.
 
 For maintainers: setup options are listed in `package.json` › `installerSettings`, each with the settings version that introduced it (`since`). Adding an option means a new `since`, its control on the installer's NewSettingsDlg page (shown when the installed settings version is lower) and on the fresh-install pages. An option with `"role": "employer"` is asked of the employer only: an employee's update stays silent. `npm run dist` writes `dist/latest.json`; upload it to the release next to the MSI.
 

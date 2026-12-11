@@ -20,6 +20,8 @@
     <InstallExecuteSequence>
       <Custom Action="override Wix4CloseApplications_$(sys.BUILDARCHSHORT)" Before="InstallValidate" />
       <Custom Action="ClearFirewallRules" Before="InstallFiles" Condition='NOT Installed AND ROLE = "employer" AND FIREWALL_RULE AND NOT MSIINSTALLPERUSER' />
+      <Custom Action="PurgeUserData" After="RemoveFiles" Condition='REMOVE ~= "ALL" AND PURGE = "1" AND NOT UPGRADINGPRODUCTCODE' />
+      <Custom Action="PurgeDatabase" After="PurgeUserData" Condition='REMOVE ~= "ALL" AND PURGE = "1" AND NOT UPGRADINGPRODUCTCODE AND DATAFOLDER' />
       <AppSearch Sequence="5" />
     </InstallExecuteSequence>
     <InstallUISequence>
@@ -31,6 +33,14 @@
     <StandardDirectory Id="System64Folder" />
     <CustomAction Id="ClearFirewallRules" Directory="System64Folder" Execute="deferred" Impersonate="no" Return="ignore"
                   ExeCommand='"[System64Folder]netsh.exe" advfirewall firewall delete rule name=all dir=in program="[INSTALLFOLDER]Timesheet.exe"' />
+
+    <!-- "Remove everything" (MaintainDlg, or PURGE=1 on the command line): what Timesheet saved for the user who removes it,
+         backups included (%LocalAppData%\Timesheet). The database folder can hold other files: only Timesheet's go there. -->
+    <Property Id="PURGE" Secure="yes" />
+    <CustomAction Id="PurgeUserData" Directory="System64Folder" Execute="deferred" Impersonate="yes" Return="ignore"
+                  ExeCommand='"[System64Folder]cmd.exe" /c rmdir /s /q "[AppDataFolder]Timesheet" &amp; rmdir /s /q "[LocalAppDataFolder]Timesheet" &amp; rmdir /s /q "[TempFolder]Timesheet-update"' />
+    <CustomAction Id="PurgeDatabase" Directory="System64Folder" Execute="deferred" Impersonate="yes" Return="ignore"
+                  ExeCommand='"[System64Folder]cmd.exe" /c del /q "[DATAFOLDER]database.json" "[DATAFOLDER]certificate.json"' />
 
     <!-- Programs and Features entry -->
     <Icon Id="icon.ico" SourceFile="$(sys.SOURCEFILEDIR)..\build\icon.ico" />
@@ -151,6 +161,15 @@
         <RegistryValue Root="HKCU" Key="Software\Timesheet" Name="ShortcutStartMenu" Type="integer" Value="1" KeyPath="yes" />
       </Component>
 
+      <!-- For a version that doesn't work, or doesn't even start: the copy of installer/revert.ps1 the app keeps next to its
+           backup installers goes back to the previous version (it asks first). -->
+      <Component Id="RevertShortcut" Directory="ProgramMenuFolder">
+        <Shortcut Id="RevertShortcut" Name="Timesheet - go back to the previous version" Description="Reinstalls the previous Timesheet version; your timesheets and settings are kept"
+                  Target="[System64Folder]WindowsPowerShell\v1.0\powershell.exe" Icon="icon.ico" Show="minimized"
+                  Arguments="-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -Command &quot;$f = Join-Path $env:LOCALAPPDATA 'Timesheet\Backups\revert.ps1'; if (Test-Path $f) { &amp; $f } else { (New-Object -ComObject WScript.Shell).Popup('No older Timesheet version is saved on this computer yet.', 0, 'Timesheet', 64) }&quot;" />
+        <RegistryValue Root="HKCU" Key="Software\Timesheet" Name="ShortcutRevert" Type="integer" Value="1" KeyPath="yes" />
+      </Component>
+
       <Component Id="DesktopShortcut" Directory="DesktopFolder" Condition="DESKTOP_SHORTCUT">
         <Shortcut Id="DesktopShortcut" Name="Timesheet" Description="Weekly timesheets, hours debt and approvals"
                   Target="[INSTALLFOLDER]Timesheet.exe" WorkingDirectory="INSTALLFOLDER">
@@ -195,7 +214,6 @@
       <TextStyle Id="WixUI_Font_Title" FaceName="!(loc.Advanced_Font_FaceName)" Size="!(loc.Advanced_Font_Title_Size)" Bold="yes" />
       <Property Id="DefaultUIFont" Value="WixUI_Font_Normal" />
       <Property Id="WIXUI_INSTALLDIR" Value="INSTALLFOLDER" />
-      <Property Id="ARPNOMODIFY" Value="1" />
 
       <DialogRef Id="DiskCostDlg" />
       <DialogRef Id="ErrorDlg" />
@@ -262,13 +280,50 @@
       <Publish Dialog="OptionsDlg" Control="Next" Event="NewDialog" Value="VerifyReadyDlg" Order="2" />
 
       <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="OptionsDlg" Order="1" Condition="NOT Installed" />
-      <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="MaintenanceTypeDlg" Order="2" Condition="Installed AND NOT PATCH" />
+      <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="MaintainDlg" Order="2" Condition="Installed AND NOT PATCH" />
       <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="WelcomeDlg" Order="2" Condition="Installed AND PATCH" />
 
-      <Publish Dialog="MaintenanceWelcomeDlg" Control="Next" Event="NewDialog" Value="MaintenanceTypeDlg" />
-      <Publish Dialog="MaintenanceTypeDlg" Control="RepairButton" Event="NewDialog" Value="VerifyReadyDlg" />
-      <Publish Dialog="MaintenanceTypeDlg" Control="RemoveButton" Event="NewDialog" Value="VerifyReadyDlg" />
-      <Publish Dialog="MaintenanceTypeDlg" Control="Back" Event="NewDialog" Value="MaintenanceWelcomeDlg" />
+      <!-- Modify, in Windows' installed apps (its Uninstall button runs with no page at all): MaintainDlg instead of WiX's
+           Change / Repair / Remove page, there being nothing to change here. -->
+      <Publish Dialog="MaintenanceWelcomeDlg" Control="Next" Event="NewDialog" Value="MaintainDlg" />
+      <Property Id="MAINTAIN" Value="remove" />
+      <Dialog Id="MaintainDlg" Width="370" Height="270" Title="!(loc.InstallDirDlg_Title)">
+        <Control Id="BannerBitmap" Type="Bitmap" X="0" Y="0" Width="370" Height="44" TabSkip="no" Text="!(loc.InstallDirDlgBannerBitmap)" />
+        <Control Id="BannerLine" Type="Line" X="0" Y="44" Width="370" Height="0" />
+        <Control Id="Title" Type="Text" X="15" Y="6" Width="300" Height="15" Transparent="yes" NoPrefix="yes" Text="{\WixUI_Font_Title}Repair or remove [ProductName]" />
+        <Control Id="Description" Type="Text" X="25" Y="23" Width="320" Height="15" Transparent="yes" NoPrefix="yes" Text="Choose what to do with [ProductName] [ProductVersion]." />
+        <Control Id="ActionGroup" Type="RadioButtonGroup" X="25" Y="58" Width="100" Height="150" Property="MAINTAIN">
+          <RadioButtonGroup Property="MAINTAIN">
+            <RadioButton Value="repair" X="0" Y="0" Width="100" Height="12" Text="&amp;Repair" />
+            <RadioButton Value="remove" X="0" Y="42" Width="100" Height="12" Text="Re&amp;move" />
+            <RadioButton Value="purge" X="0" Y="94" Width="100" Height="12" Text="Remove &amp;everything" />
+          </RadioButtonGroup>
+        </Control>
+        <Control Id="RepairText" Type="Text" X="130" Y="58" Width="225" Height="36" NoPrefix="yes"
+                 Text="Puts the program files back as installed. Your timesheets and settings are not touched." />
+        <Control Id="RemoveText" Type="Text" X="130" Y="100" Width="225" Height="48" NoPrefix="yes"
+                 Text="Removes the program. Your timesheets, settings, the employer database and the saved installers (to go back to an older version) stay, for when you install it again." />
+        <Control Id="PurgeText" Type="Text" X="130" Y="152" Width="225" Height="72" NoPrefix="yes"
+                 Text="Removes the program and everything it saved for you on this computer: timesheets, settings, the employer database and its certificate, the saved installers. Exported files are kept. This can't be undone." />
+        <Control Id="BottomLine" Type="Line" X="0" Y="234" Width="370" Height="0" />
+        <Control Id="Back" Type="PushButton" X="180" Y="243" Width="56" Height="17" Text="!(loc.WixUIBack)">
+          <Publish Event="NewDialog" Value="MaintenanceWelcomeDlg" />
+        </Control>
+        <Control Id="Next" Type="PushButton" X="236" Y="243" Width="56" Height="17" Default="yes" Text="!(loc.WixUINext)">
+          <Publish Property="WixUI_InstallMode" Value="Repair" Condition='MAINTAIN = "repair"' />
+          <Publish Property="Progress1" Value="Repairing" Condition='MAINTAIN = "repair"' />
+          <Publish Property="Progress2" Value="repairs" Condition='MAINTAIN = "repair"' />
+          <Publish Property="WixUI_InstallMode" Value="Remove" Condition='MAINTAIN &lt;&gt; "repair"' />
+          <Publish Property="Progress1" Value="Removing" Condition='MAINTAIN &lt;&gt; "repair"' />
+          <Publish Property="Progress2" Value="removes" Condition='MAINTAIN &lt;&gt; "repair"' />
+          <Publish Property="PURGE" Value="1" Condition='MAINTAIN = "purge"' />
+          <Publish Property="PURGE" Value="[NO_VALUE]" Condition='MAINTAIN &lt;&gt; "purge"' />
+          <Publish Event="NewDialog" Value="VerifyReadyDlg" />
+        </Control>
+        <Control Id="Cancel" Type="PushButton" X="304" Y="243" Width="56" Height="17" Cancel="yes" Text="!(loc.WixUICancel)">
+          <Publish Event="SpawnDialog" Value="CancelDlg" />
+        </Control>
+      </Dialog>
 
       <Dialog Id="RoleDlg" Width="370" Height="270" Title="!(loc.InstallDirDlg_Title)">
         <Control Id="BannerBitmap" Type="Bitmap" X="0" Y="0" Width="370" Height="44" TabSkip="no" Text="!(loc.InstallDirDlgBannerBitmap)" />

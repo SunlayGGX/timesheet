@@ -163,7 +163,11 @@ function createWindow() {
   });
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.webContents.on('will-navigate', e => e.preventDefault());
-  win.once('ready-to-show', () => win.show());
+  win.once('ready-to-show', () => {
+    try { fs.mkdirSync(BACKUP_DIR, { recursive: true }); fs.writeFileSync(MARKER, app.getVersion()); } catch { /* only the update watch reads it */ }
+    if (process.argv.includes('--background')) toBackground(); // updated while in the background: stays there
+    else win.show();
+  });
   win.loadFile(path.join(__dirname, 'src', 'index.html'));
   win.on('close', e => {
     if (quitting) return;
@@ -233,7 +237,11 @@ handle('showFile', p => shell.showItemInFolder(p));
 handle('copy', text => clipboard.writeText(text));
 handle('edit', act => { if (['cut', 'copy', 'paste'].includes(act)) win.webContents[act](); }); // right-click menu and rebound keys, on the focused field
 handle('relaunch', () => { app.relaunch(); app.exit(0); });
-handle('quit', () => { quitting = true; app.quit(); });
+handle('quit', () => {
+  if (ready && autoOn()) installUpdate(ready, { relaunch: false }); // a downloaded update installs as the app closes
+  quitting = true;
+  app.quit();
+});
 
 // Updates: the latest GitHub release and its latest.json (update.js). Releases without latest.json (before 0.2.1) can
 // only be downloaded from their page. TIMESHEET_UPDATE_DIR: a folder with latest.json and the MSI, for testing.
@@ -246,7 +254,7 @@ const scopeIni = /^Scope=(perUser|perMachine)\s*$/mi.exec(setupIni())?.[1];
 const PER_USER = scopeIni ? scopeIni === 'perUser'
   : path.resolve(process.execPath).toLowerCase().startsWith(path.resolve(os.homedir()).toLowerCase() + path.sep);
 let update = null; // { latest, mode, msiUrl | msiFile, sha256, page }
-handle('update:check', async () => {
+async function checkUpdate() {
   try {
     let info, msiUrl, msiFile, page = null;
     if (process.env.TIMESHEET_UPDATE_DIR) {
@@ -270,55 +278,140 @@ handle('update:check', async () => {
   } catch {
     return { error: 'Could not reach GitHub. Check the internet connection and try again.' };
   }
-});
+}
+handle('update:check', checkUpdate);
 handle('update:open', () => update?.page?.startsWith('https://github.com/') && shell.openExternal(update.page));
+
+// Copies a release file to `file`, checked against its SHA-256 from latest.json. from: a GitHub address, or a local file
+// (TIMESHEET_UPDATE_DIR). Written next to it first, so `file` only ever exists whole and checked.
+async function fetchChecked(file, from, sha256, progress = () => {}) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const part = `${file}.part`, hash = crypto.createHash('sha256'), out = fs.createWriteStream(part);
+  const write = async chunk => { hash.update(chunk); if (!out.write(chunk)) await new Promise(r => out.once('drain', r)); };
+  try {
+    if (!from.startsWith('https://')) for await (const chunk of fs.createReadStream(from)) await write(chunk);
+    else {
+      if (!from.startsWith('https://github.com/')) throw new Error('Unexpected download address');
+      const res = await fetch(from, { signal: AbortSignal.timeout(15 * 60000) });
+      if (!res.ok) throw new Error(`GitHub answered ${res.status}`);
+      const size = Number(res.headers.get('content-length')) || 0;
+      let got = 0;
+      for await (const chunk of res.body) { await write(chunk); got += chunk.length; progress(size ? Math.floor((got / size) * 100) : -1); }
+    }
+    await new Promise((resolve, reject) => out.end(err => (err ? reject(err) : resolve())));
+    if (hash.digest('hex') !== sha256) throw new Error('the downloaded file is damaged');
+    fs.renameSync(part, file);
+  } catch (e) {
+    out.destroy();
+    fs.rmSync(part, { force: true });
+    throw e;
+  }
+}
+// The checked update's installer, downloaded once into UPDATE_DIR.
+async function downloadUpdate(progress) {
+  const file = path.join(UPDATE_DIR, `Timesheet-${update.latest}-x64.msi`);
+  if (!fs.existsSync(file)) await fetchChecked(file, update.msiFile ?? update.msiUrl, update.sha256, progress);
+  return { file, version: update.latest };
+}
+
+// Backups to go back to (installer/revert.ps1, copied there at each start): this version's installer and the 2 before
+// it, plus the data as it was before each update, in %LocalAppData%\Timesheet\Backups: outside the app folder, kept by
+// an uninstall (the installer's "Remove everything" deletes them). started.txt: the version whose window last opened.
+const BACKUP_DIR = path.join(process.env.LOCALAPPDATA || app.getPath('appData'), 'Timesheet', 'Backups');
+const MARKER = path.join(BACKUP_DIR, 'started.txt'), REVERT = path.join(BACKUP_DIR, 'revert.ps1');
+const backupVersions = () => {
+  try { return [...new Set(fs.readdirSync(BACKUP_DIR).map(f => /^(?:Timesheet-|data-)(\d+\.\d+\.\d+)(?:-x64\.msi)?$/.exec(f)?.[1]).filter(Boolean))]; }
+  catch { return []; }
+};
+const backupMsi = v => path.join(BACKUP_DIR, `Timesheet-${v}-x64.msi`);
+async function keepBackups() {
+  const v = app.getVersion(), own = backupMsi(v), updated = path.join(UPDATE_DIR, path.basename(own));
+  fs.mkdirSync(BACKUP_DIR, { recursive: true });
+  fs.copyFileSync(path.join(process.resourcesPath, 'revert.ps1'), REVERT);
+  for (const old of U.backupsToRemove([...new Set([...backupVersions(), v])], v)) {
+    fs.rmSync(backupMsi(old), { force: true });
+    fs.rmSync(path.join(BACKUP_DIR, `data-${old}`), { recursive: true, force: true });
+  }
+  if (!fs.existsSync(own) && fs.existsSync(updated)) fs.copyFileSync(updated, own); // installed by the updater
+  const fromRelease = async tag => { // a release's installer, checked against its latest.json
+    const base = `https://github.com/SunlayGGX/timesheet/releases/download/${tag}/`;
+    const info = await (await fetch(`${base}latest.json`, { signal: AbortSignal.timeout(15000) })).json();
+    await fetchChecked(backupMsi(info.version), base + info.msi, info.sha256);
+  };
+  if (!fs.existsSync(own)) await fromRelease(`v${v}`).catch(() => { /* not released (a test build), or offline */ }); // installed by hand
+  if (!U.olderBackups(backupVersions().filter(x => fs.existsSync(backupMsi(x))), v).length) { // nothing to go back to yet: the release before
+    const r = await fetch('https://api.github.com/repos/SunlayGGX/timesheet/releases?per_page=30',
+      { headers: { accept: 'application/vnd.github+json', 'user-agent': 'Timesheet' }, signal: AbortSignal.timeout(15000) });
+    const tags = (await r.json()).map(x => String(x.tag_name).replace(/^v/, '')).filter(t => /^\d+\.\d+\.\d+$/.test(t));
+    const prev = U.olderBackups(tags, v)[0];
+    if (prev) await fromRelease(`v${prev}`);
+  }
+}
+// Before an update: the data as it is now, next to this version's installer.
+function snapshotData() {
+  const dir = path.join(BACKUP_DIR, `data-${app.getVersion()}`);
+  fs.mkdirSync(dir, { recursive: true });
+  for (const f of [local.file, db.file, path.join(dataDir, 'certificate.json')]) if (fs.existsSync(f)) fs.copyFileSync(f, path.join(dir, path.basename(f)));
+}
+// opts: see U.installScript (relaunch, background). The script also watches that the new version starts (revert.ps1).
+function installUpdate({ file, version }, opts = {}) {
+  try { snapshotData(); } catch { /* the update matters more than the copy */ }
+  const watch = fs.existsSync(REVERT) && { version, marker: MARKER, revert: REVERT };
+  const script = U.installScript({ msi: file, exe: process.execPath, log: path.join(UPDATE_DIR, 'install.log'), perUser: PER_USER, ...opts, watch });
+  spawn('powershell.exe', U.launchArgs(script), { stdio: 'ignore', windowsHide: true });
+}
 
 // Downloads the MSI, checks it against latest.json, then either installs it silently and restarts, or opens the installer
 // on its new-options page. Either way the installer closes the app itself when it starts copying files, so declining
 // Windows' permission prompt leaves the app open.
 handle('update:install', async () => {
   if (!update || update.mode === 'download') return { error: 'Check for updates first.' };
-  const file = path.join(UPDATE_DIR, `Timesheet-${update.latest}-x64.msi`), log = path.join(UPDATE_DIR, 'install.log');
-  try {
-    fs.mkdirSync(UPDATE_DIR, { recursive: true });
-    const hash = crypto.createHash('sha256'), out = fs.createWriteStream(file);
-    if (update.msiFile) {
-      for await (const chunk of fs.createReadStream(update.msiFile)) { hash.update(chunk); out.write(chunk); }
-    } else {
-      if (!update.msiUrl.startsWith('https://github.com/')) throw new Error('Unexpected download address');
-      const res = await fetch(update.msiUrl, { signal: AbortSignal.timeout(15 * 60000) });
-      if (!res.ok) throw new Error(`GitHub answered ${res.status}`);
-      const size = Number(res.headers.get('content-length')) || 0;
-      let got = 0, shown = -1;
-      for await (const chunk of res.body) {
-        hash.update(chunk);
-        if (!out.write(chunk)) await new Promise(r => out.once('drain', r));
-        got += chunk.length;
-        const pct = size ? Math.floor((got / size) * 100) : -1;
-        if (pct !== shown) send('update-progress', (shown = pct));
-      }
-    }
-    await new Promise((resolve, reject) => out.end(err => (err ? reject(err) : resolve())));
-    if (hash.digest('hex') !== update.sha256) throw new Error('the downloaded file is damaged');
-  } catch (e) {
-    fs.rmSync(file, { force: true });
-    return { error: `Could not download the update: ${e.message}. Try again later.` };
-  }
+  let got, shown = -1;
+  try { got = await downloadUpdate(pct => { if (pct !== shown) send('update-progress', (shown = pct)); }); }
+  catch (e) { return { error: `Could not download the update: ${e.message}. Try again later.` }; }
   if (update.mode === 'wizard') {
-    spawn('msiexec.exe', ['/i', file], { detached: true, stdio: 'ignore' }).unref();
+    try { snapshotData(); } catch { /* as above */ }
+    spawn('msiexec.exe', ['/i', got.file], { detached: true, stdio: 'ignore' }).unref();
     return { opened: true };
   }
-  const script = U.installScript({ msi: file, exe: process.execPath, log, perUser: PER_USER });
-  spawn('powershell.exe', U.launchArgs(script), { stdio: 'ignore', windowsHide: true });
+  installUpdate(got);
   return { installing: true };
 });
 
+// Automatic updates (Settings, on unless turned off): checked a minute after start, then every 4 hours. A silent update of
+// a per-user install downloads quietly and installs at a calm moment: Timesheet in the background and the computer idle
+// for 15 minutes (it comes back in the background), or when the user quits. The others (Windows' permission prompt, new
+// setup options, no latest.json) only get a notice. The version revert.ps1 went back from is skipped.
+const IDLE_SECONDS = Number(process.env.TIMESHEET_UPDATE_IDLE) || 900; // testing: a shorter wait
+let ready = null, told = null; // ready: { file, version } waiting for a calm moment
+const autoOn = () => app.isPackaged && local.data.autoUpdate !== false;
+const skipped = () => { try { return fs.readFileSync(path.join(BACKUP_DIR, 'skip-version.txt'), 'utf8').trim(); } catch { return ''; } };
+async function autoUpdate() {
+  if (!autoOn() || ready) return;
+  const r = await checkUpdate();
+  if (!r.newer || r.latest === skipped()) return;
+  if (r.mode !== 'silent' || !PER_USER) { if (told !== r.latest) send('update-available', (told = r.latest)); return; }
+  try { ready = await downloadUpdate(); } catch { /* tried again at the next check */ }
+}
+function calmInstall() {
+  if (!ready || !autoOn() || win?.isVisible() || powerMonitor.getSystemIdleTime() < IDLE_SECONDS) return;
+  installUpdate(ready, { background: true });
+  ready = null;
+}
+
+// Going back (Settings): revert.ps1 asks nothing more, uninstalls this version and installs the newest older backup.
+handle('update:backups', () => ({ current: app.getVersion(), older: U.olderBackups(backupVersions().filter(v => fs.existsSync(backupMsi(v))), app.getVersion()) }));
+handle('update:revert', () => { spawn('powershell.exe', U.launchArgs(`& ${U.q(REVERT)} -Yes`), { stdio: 'ignore', windowsHide: true }); });
+
 // The update script starts Timesheet with --update-result=<code>: a new instance after the install, or this one (via
 // second-instance) when the update was cancelled. Tell the user how it went, once, and remove the downloaded installer.
+// revert.ps1 adds --reverted-from=<version left>.
 const updateResult = argv => {
   const code = argv.find(a => a.startsWith('--update-result='))?.split('=')[1];
   if (!code) return null;
   const r = U.resultMessage(code, app.getVersion(), path.join(UPDATE_DIR, 'install.log'));
+  const from = argv.find(a => a.startsWith('--reverted-from='))?.split('=')[1];
+  if (from && r.ok) r.message = `Back to Timesheet ${app.getVersion()}. Automatic updates skip ${from}.`;
   if (r.ok) fs.rmSync(UPDATE_DIR, { recursive: true, force: true });
   return r;
 };
@@ -558,6 +651,12 @@ else {
     powerMonitor.on('resume', () => { if (local.data.role === 'employee') connectEvents(); });
     if (local.data.role === 'employer') startServer();
     createWindow();
+    if (app.isPackaged) {
+      keepBackups().catch(() => { /* offline: tried again at the next start */ });
+      setTimeout(autoUpdate, 60000);
+      setInterval(autoUpdate, 4 * 3600000);
+      setInterval(calmInstall, 60000);
+    }
   }).catch(e => { // e.g. a database folder this user can't open: say so instead of starting with no window
     dialog.showErrorBox('Timesheet could not start', e.message);
     app.exit(1);
