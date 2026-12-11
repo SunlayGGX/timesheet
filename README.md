@@ -1,28 +1,29 @@
 # Timesheet
 
-**[Download for Windows (v0.2.3)](https://sunlayggx.github.io/timesheet/)**
+**[Download for Windows (v0.2.4)](https://sunlayggx.github.io/timesheet/)**
 
 Desktop app for weekly timesheets. You pick a role on each PC the first time the app opens.
 
-- **Employer** – hosts the database (`database.json` in the app data folder). Add employees with their contract (weekly hours, working days, start date, yearly vacation and illness hours), and schedule contract changes, send each one their connection code, then review submitted days: **Approve** or **Return…** with a comment. Sets the company rules (holiday calendar, given days, vacation notice, hours debt limits), gives extra hours, and approves vacation requests.
+- **Employer** – hosts the database (`database.json`, in the database folder picked at setup; by default the app data folder, `%APPDATA%\Timesheet`). Add employees with their contract (weekly hours, working days, start date, yearly vacation and illness hours), and schedule contract changes, send each one their connection code, then review submitted days: **Approve** or **Return…** with a comment. Sets the company rules (holiday calendar, given days, vacation notice, hours debt limits), gives extra hours, and approves vacation requests.
 - **Employee** – pastes the connection code, then logs hours per day (one line per task, with a justification) or uses the timer. Submits day by day or at the end of the week. Fills days with illness leave or free hours, requests vacation, and sees the leave left. Approvals, returns and vacation answers show up in the app and as a Windows notification.
 
 ## Install
 Run `Timesheet-<version>-x64.msi`. The wizard asks for:
 - the setup type: **Employer** or **Employee**;
 - who it is for: **Only for me** (installs in your user folder, no administrator rights; updates install with no Windows prompt) or **All users of this computer** (Program Files; Windows asks for administrator permission at install and at each update). The wizard suggests *Only for me* for an employee and *All users* for the employer, since only an all-users install can add the Windows Firewall rule employees need;
-- the install folder, and whether to add a desktop shortcut; for an all-users Employer, the Windows Firewall rule.
+- the install folder (the app), and whether to add a desktop shortcut; for an all-users Employer, the Windows Firewall rule;
+- for an Employer, the **database folder**, which can be apart from the app folder (default: `%APPDATA%\Timesheet`). Pick a folder the employer's Windows account can write to (not Program Files). Changing it later (installer › **Change settings…**) moves the database and the server certificate there on the app's next start; the old files stay behind, renamed `*.moved-<time>`.
 
 A Start menu shortcut is always created (Windows needs it for the app's notifications).
 
-Uninstall from **Settings › Apps** or **Programs and Features**. Uninstalling keeps your data (`%APPDATA%\Timesheet`, including the employer's `database.json`), so reinstalling picks up where you left off. Running a newer installer over an installed version shows a single **Update** page: the setup type, scope, folder, shortcuts and firewall choice are kept (**Change settings…** opens the wizard; the scope stays, since changing it would leave the old copy installed).
+Uninstall from **Settings › Apps** or **Programs and Features**. Uninstalling keeps your data (`%APPDATA%\Timesheet`, and the employer's database folder), so reinstalling picks up where you left off. Running a newer installer over an installed version shows a single **Update** page: the setup type, scope, folders, shortcuts and firewall choice are kept (**Change settings…** opens the wizard; the scope stays, since changing it would leave the old copy installed).
 
 Silent install (IT deployment). A silent install is for all users (run it elevated); `MSIINSTALLPERUSER=1` installs only for the current user, with no administrator rights. Updating a per-user copy silently also needs `MSIINSTALLPERUSER=1`:
 ```
-msiexec /i Timesheet-0.2.3-x64.msi /qn ROLE=employer
-msiexec /i Timesheet-0.2.3-x64.msi /qn ROLE=employee MSIINSTALLPERUSER=1 DESKTOP_SHORTCUT=""
+msiexec /i Timesheet-0.2.4-x64.msi /qn ROLE=employer
+msiexec /i Timesheet-0.2.4-x64.msi /qn ROLE=employee MSIINSTALLPERUSER=1 DESKTOP_SHORTCUT=""
 ```
-`INSTALLFOLDER="D:\Apps\Timesheet\"` picks the folder; `FIREWALL_RULE=""` skips the firewall rule (all-users employer only). An update always keeps the scope of the installed copy.
+`INSTALLFOLDER="D:\Apps\Timesheet\"` picks the app folder; `DATAFOLDER="D:\TimesheetData\"` the employer's database folder (left out: each Windows user's `%APPDATA%\Timesheet`); `FIREWALL_RULE=""` skips the firewall rule (all-users employer only). An update always keeps the scope of the installed copy.
 
 ## This week
 The week summary shows the hours left to complete the week and, during the week, whether the employee is ahead or behind schedule: the weekly hours are spread evenly over the employee's working days (set by the employer, 1 to 7, counted from Monday; 5 = Monday to Friday), and the target runs to the end of today.
@@ -33,7 +34,7 @@ Settings › Updates › **Check for updates** compares the installed version wi
 - **An update that adds setup options:** the app warns that it won't be a silent restart and lists the options added since the installed version, every skipped version included. The installer opens on those options only; all earlier choices are kept. Cancelling it at any point leaves the installed version as it was.
 - Releases before 0.2.1 have no `latest.json`: the app only offers their download link.
 
-For maintainers: setup options are listed in `package.json` › `installerSettings`, each with the settings version that introduced it (`since`). Adding an option means a new `since`, its control on the installer's NewSettingsDlg page (shown when the installed settings version is lower) and on the fresh-install pages. `npm run dist` writes `dist/latest.json`; upload it to the release next to the MSI.
+For maintainers: setup options are listed in `package.json` › `installerSettings`, each with the settings version that introduced it (`since`). Adding an option means a new `since`, its control on the installer's NewSettingsDlg page (shown when the installed settings version is lower) and on the fresh-install pages. An option with `"role": "employer"` is asked of the employer only: an employee's update stays silent. `npm run dist` writes `dist/latest.json`; upload it to the release next to the MSI.
 
 ## Submitting day by day
 **Submit through <day>** sends every open day up to the last one with hours (today at the latest; the whole week once it is over). Later days stay open and go with the next submission, so an employee can submit each evening. Each submitted day is rounded to the nearest 15 minutes (the difference goes on the day's last work line); days left open are rounded the same way once they are over. The employer approves the submitted days, or returns them with a comment; approved days are locked. A day can't hold more than 24 h, holidays and leave included.

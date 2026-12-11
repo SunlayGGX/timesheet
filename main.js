@@ -6,7 +6,7 @@ const crypto = require('node:crypto');
 const L = require('./src/logic');
 const Holidays = require('date-holidays');
 const { createServer, review, reviewRequest, adapters, publicAddress, makeCertificate, certFingerprint, employerRequest, unreachable } = require('./server');
-const { exportBackup, readBackup } = require('./backup');
+const { exportBackup, readBackup, moveData } = require('./backup');
 const U = require('./update');
 const { spawn } = require('node:child_process');
 // A computer name often resolves to an IPv6 link-local address first, which Node can't use (it drops the zone): try IPv4 first.
@@ -16,10 +16,12 @@ if (process.env.TIMESHEET_DATA_DIR) app.setPath('userData', path.resolve(process
 app.setAppUserModelId('app.timesheet.desktop');
 
 let win, local, db, server, serverError = null;
+// Employer database folder (database.json, certificate.json): DataDir in setup.ini, picked in the installer, or the app's data folder.
+let dataDir;
 
 // JSON file with atomic writes; an unreadable file is moved aside, never overwritten.
-function store(name, fallback) {
-  const file = path.join(app.getPath('userData'), name);
+function store(name, fallback, dir = app.getPath('userData')) {
+  const file = path.join(dir, name);
   let data = fallback;
   try { data = JSON.parse(fs.readFileSync(file, 'utf8')); }
   catch (e) { if (e.code !== 'ENOENT') fs.renameSync(file, `${file}.unreadable-${Date.now()}`); }
@@ -45,7 +47,7 @@ const newToken = () => crypto.randomBytes(24).toString('base64url');
 let identity;
 function serverCert() {
   if (!identity) {
-    const s = store('certificate.json', null);
+    const s = store('certificate.json', null, dataDir);
     if (!s.data) { s.data = makeCertificate(); s.save(); }
     identity = { ...s.data, fingerprint: certFingerprint(s.data.cert) };
   }
@@ -208,7 +210,7 @@ handle('update:check', async () => {
       msiUrl = info.msi && asset(info.msi);
     }
     const current = app.getVersion(), newer = L.isNewer(info.version, current);
-    const options = U.newOptions(OWN_SETTINGS, info.installerSettings ?? []);
+    const options = U.newOptions(OWN_SETTINGS, info.installerSettings ?? [], local.data.role);
     const mode = !(msiUrl || msiFile) || !/^[0-9a-f]{64}$/.test(info.sha256 ?? '') ? 'download' : options.length ? 'wizard' : 'silent';
     update = newer ? { latest: info.version, mode, msiUrl, msiFile, sha256: info.sha256, page } : null;
     return { current, latest: info.version, newer, mode, options, perUser: PER_USER };
@@ -464,7 +466,7 @@ handle('db:import', (file, key, apply) => {
   db.data = migrate(backup.db);
   db.save();
   if (backup.tls) {
-    const c = store('certificate.json', null);
+    const c = store('certificate.json', null, dataDir);
     c.data = backup.tls;
     c.save();
     identity = null;
@@ -483,10 +485,14 @@ else {
       const role = /^Role=(employer|employee)\s*$/mi.exec(setupIni())?.[1].toLowerCase();
       if (role) { local.data.role = role; local.save(); }
     }
+    const iniDir = /^DataDir=(.+?)\s*$/mi.exec(setupIni())?.[1];
+    dataDir = path.resolve((!process.env.TIMESHEET_DATA_DIR && iniDir) || app.getPath('userData'));
+    moveData(local.data.dataDir ?? app.getPath('userData'), dataDir); // remembered per user: the folder can change again later
+    if (local.data.dataDir !== dataDir) { local.data.dataDir = dataDir; local.save(); }
     db = store('database.json', {
       employees: [], weeks: {},
       settings: { port: 4780, host: '', exportDir: path.join(app.getPath('documents'), 'Timesheets') },
-    });
+    }, dataDir);
     migrate(db.data);
     nativeTheme.themeSource = local.data.theme || 'system';
     nativeTheme.on('updated', () => {
@@ -497,6 +503,9 @@ else {
     powerMonitor.on('resume', () => { if (local.data.role === 'employee') connectEvents(); });
     if (local.data.role === 'employer') startServer();
     createWindow();
+  }).catch(e => { // e.g. a database folder this user can't open: say so instead of starting with no window
+    dialog.showErrorBox('Timesheet could not start', e.message);
+    app.exit(1);
   });
   app.on('window-all-closed', () => app.quit());
 }

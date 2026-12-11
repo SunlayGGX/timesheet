@@ -20,7 +20,9 @@ const run = (...args) => execFileSync('dotnet', args, { cwd: root, stdio: 'inher
 run('tool', 'restore');
 run('wix', 'extension', 'add', ...exts.map(e => `${e}/${WIX}`));
 const msi = `Timesheet-${version}-x64.msi`;
+// EmployeeSettings: the settings version without the employer-only options ("role": "employer").
 run('wix', 'build', 'installer/Timesheet.wxs', '-arch', 'x64', '-d', `Version=${version}`, '-d', `Settings=${settingsVersion(installerSettings)}`,
+  '-d', `EmployeeSettings=${settingsVersion(installerSettings.filter(s => s.role !== 'employer'))}`,
   '-bindpath', `app=${path.join(root, 'dist', 'win-unpacked')}`, ...exts.flatMap(e => ['-ext', `${e}/${WIX}`]),
   '-o', `dist/${msi}`);
 

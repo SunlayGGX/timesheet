@@ -14,6 +14,9 @@ test('update: new setup options are the ones added since the installed settings,
   assert.deepEqual(U.newOptions(2, list), ['Start with Windows']);
   assert.deepEqual(U.newOptions(3, list), []); // nothing new: silent update
   assert.equal(U.settingsVersion([]), 1);
+  const employer = [...list, { since: 4, options: ['Database folder'], role: 'employer' }];
+  assert.deepEqual(U.newOptions(3, employer, 'employer'), ['Database folder']);
+  assert.deepEqual(U.newOptions(3, employer, 'employee'), []); // not asked of an employee: silent update
 });
 
 test('update: install script keeps the install scope, quotes paths and always restarts the app with the result', () => {

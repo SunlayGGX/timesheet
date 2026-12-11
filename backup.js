@@ -3,6 +3,8 @@
 // The header (which app version made it) is authenticated too. The random key is shown once to the person exporting.
 const crypto = require('node:crypto');
 const zlib = require('node:zlib');
+const fs = require('node:fs');
+const path = require('node:path');
 const { isNewer } = require('./src/logic');
 
 function exportBackup(payload, appVersion) {
@@ -31,4 +33,18 @@ function readBackup(bytes, keyText, appVersion) {
   return { meta, ...JSON.parse(zlib.gunzipSync(plain)) };
 }
 
-module.exports = { exportBackup, readBackup };
+// The employer's database folder changed (installer): move the database and the server certificate there, unless the new
+// folder has its own database. The old files stay, renamed, so going back to the old folder never picks up a stale copy.
+function moveData(from, to) {
+  const at = (dir, name) => path.join(dir, name);
+  if (path.resolve(from).toLowerCase() === path.resolve(to).toLowerCase()
+    || fs.existsSync(at(to, 'database.json')) || !fs.existsSync(at(from, 'database.json'))) return false;
+  fs.mkdirSync(to, { recursive: true });
+  const names = ['certificate.json', 'database.json'].filter(n => fs.existsSync(at(from, n))); // database last: it marks the move done
+  for (const n of names) fs.copyFileSync(at(from, n), at(to, n));
+  const stamp = Date.now();
+  for (const n of names) fs.renameSync(at(from, n), `${at(from, n)}.moved-${stamp}`);
+  return true;
+}
+
+module.exports = { exportBackup, readBackup, moveData };

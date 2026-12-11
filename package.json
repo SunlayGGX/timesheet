@@ -1,7 +1,7 @@
 {
   "name": "timesheet",
   "productName": "Timesheet",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "description": "Weekly timesheets with hours debt, a timer and employer approval",
   "author": "SunlayGGX",
   "private": true,
@@ -14,6 +14,13 @@
         "Install folder",
         "Desktop shortcut",
         "Firewall rule"
+      ]
+    },
+    {
+      "since": 2,
+      "role": "employer",
+      "options": [
+        "Database folder"
       ]
     }
   ],

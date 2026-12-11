@@ -1,12 +1,13 @@
 // In-app updates. Each release carries latest.json: { version, msi, sha256, installerSettings }.
 // installerSettings lists the installer's setup options by the settings version that introduced them:
-// [{ since: 1, options: ['Setup type', ...] }, { since: 2, options: ['New option'] }].
+// [{ since: 1, options: ['Setup type', ...] }, { since: 2, options: ['New option'], role: 'employer' }] (role: only asked of it).
 // An update with no option newer than the installed app's settings installs silently and restarts the app; otherwise
 // the installer opens on a page listing only the options added since, every skipped version included.
 
 const settingsVersion = list => Math.max(1, ...list.map(s => s.since));
-// Options added after settings version `own`, oldest first.
-const newOptions = (own, list) => list.filter(s => s.since > own).sort((a, b) => a.since - b.since).flatMap(s => s.options);
+// Options added after settings version `own` that concern `role`, oldest first.
+const newOptions = (own, list, role) => list.filter(s => s.since > own && (!s.role || s.role === role))
+  .sort((a, b) => a.since - b.since).flatMap(s => s.options);
 
 // PowerShell run after the app hands over: silent install, then the app starts again and reports the result (msiexec exit
 // code, or "cancelled" when Windows' permission prompt was declined). A per-user install needs no administrator rights,

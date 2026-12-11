@@ -1,6 +1,6 @@
 <!--
   Timesheet MSI. Built by installer/build.js from the Electron app in dist/win-unpacked.
-  Silent install: msiexec /i Timesheet-<version>-x64.msi /qn ROLE=employer|employee [MSIINSTALLPERUSER=1] [INSTALLFOLDER=...] [DESKTOP_SHORTCUT=""] [FIREWALL_RULE=""]
+  Silent install: msiexec /i Timesheet-<version>-x64.msi /qn ROLE=employer|employee [MSIINSTALLPERUSER=1] [INSTALLFOLDER=...] [DATAFOLDER=...] [DESKTOP_SHORTCUT=""] [FIREWALL_RULE=""]
   (MSIINSTALLPERUSER=1: only for the current user, no administrator rights; without it: all users, elevated.)
 -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
@@ -58,6 +58,7 @@
     <Property Id="WIZARD_ROLE" Value="employee" />
     <Property Id="WIZARD_SCOPE" Value="machine" />
     <Property Id="INSTALLFOLDER" Secure="yes" />
+    <Property Id="DATAFOLDER" Secure="yes" />
     <Property Id="DESKTOP_SHORTCUT" Value="1" Secure="yes" />
     <Property Id="FIREWALL_RULE" Value="1" Secure="yes" />
     <!-- Saved choices from both hives (U_ = HKCU, M_ = HKLM); PREV_* takes the one of the installed copy's scope.
@@ -69,6 +70,8 @@
     <Property Id="M_DESKTOP"><RegistrySearch Id="MDesktop" Root="HKLM" Key="Software\Timesheet" Name="DesktopShortcut" Type="raw" /></Property>
     <Property Id="U_FIREWALL"><RegistrySearch Id="UFirewall" Root="HKCU" Key="Software\Timesheet" Name="FirewallChoice" Type="raw" /></Property>
     <Property Id="M_FIREWALL"><RegistrySearch Id="MFirewall" Root="HKLM" Key="Software\Timesheet" Name="FirewallChoice" Type="raw" /></Property>
+    <Property Id="U_DATADIR"><RegistrySearch Id="UDataDir" Root="HKCU" Key="Software\Timesheet" Name="DataDir" Type="raw" /></Property>
+    <Property Id="M_DATADIR"><RegistrySearch Id="MDataDir" Root="HKLM" Key="Software\Timesheet" Name="DataDir" Type="raw" /></Property>
     <Property Id="U_SETTINGS"><RegistrySearch Id="USettings" Root="HKCU" Key="Software\Timesheet" Name="SettingsVersion" Type="raw" /></Property>
     <Property Id="M_SETTINGS"><RegistrySearch Id="MSettings" Root="HKLM" Key="Software\Timesheet" Name="SettingsVersion" Type="raw" /></Property>
     <SetProperty Action="PrevUser" Id="PREV_INSTALLDIR" Value="[U_DIR]" After="FindRelatedProducts" Sequence="first" Condition="MSIINSTALLPERUSER = 1" />
@@ -79,18 +82,23 @@
     <SetProperty Action="PrevDesktopM" Id="PREV_DESKTOP" Value="[M_DESKTOP]" After="PrevDesktopU" Sequence="first" Condition="NOT MSIINSTALLPERUSER" />
     <SetProperty Action="PrevFirewallU" Id="PREV_FIREWALL" Value="[U_FIREWALL]" After="PrevDesktopM" Sequence="first" Condition="MSIINSTALLPERUSER = 1" />
     <SetProperty Action="PrevFirewallM" Id="PREV_FIREWALL" Value="[M_FIREWALL]" After="PrevFirewallU" Sequence="first" Condition="NOT MSIINSTALLPERUSER" />
-    <SetProperty Action="PrevSettingsU" Id="PREV_SETTINGS" Value="[U_SETTINGS]" After="PrevFirewallM" Sequence="first" Condition="MSIINSTALLPERUSER = 1" />
+    <SetProperty Action="PrevDataDirU" Id="PREV_DATADIR" Value="[U_DATADIR]" After="PrevFirewallM" Sequence="first" Condition="MSIINSTALLPERUSER = 1" />
+    <SetProperty Action="PrevDataDirM" Id="PREV_DATADIR" Value="[M_DATADIR]" After="PrevDataDirU" Sequence="first" Condition="NOT MSIINSTALLPERUSER" />
+    <SetProperty Action="PrevSettingsU" Id="PREV_SETTINGS" Value="[U_SETTINGS]" After="PrevDataDirM" Sequence="first" Condition="MSIINSTALLPERUSER = 1" />
     <SetProperty Action="PrevSettingsM" Id="PREV_SETTINGS" Value="[M_SETTINGS]" After="PrevSettingsU" Sequence="first" Condition="NOT MSIINSTALLPERUSER" />
-    <SetProperty Action="RestoreRole" Id="ROLE" Value="[PREV_ROLE]" After="SettingsChanged" Sequence="first" Condition="NOT ROLE AND PREV_ROLE" />
+    <SetProperty Action="RestoreRole" Id="ROLE" Value="[PREV_ROLE]" After="DefaultPrevSettings" Sequence="first" Condition="NOT ROLE AND PREV_ROLE" />
     <SetProperty Action="DefaultRole" Id="ROLE" Value="employee" After="RestoreRole" Sequence="first" Condition="NOT ROLE" />
     <SetProperty Action="ShowRole" Id="WIZARD_ROLE" Value="[ROLE]" After="DefaultRole" Sequence="ui" />
     <SetProperty Action="RestoreInstallDir" Id="INSTALLFOLDER" Value="[PREV_INSTALLDIR]" After="DefaultRole" Sequence="first" Condition="NOT INSTALLFOLDER AND PREV_INSTALLDIR" />
+    <SetProperty Action="RestoreDataDir" Id="DATAFOLDER" Value="[PREV_DATADIR]" After="RestoreInstallDir" Sequence="first" Condition="NOT DATAFOLDER AND PREV_DATADIR" />
     <!-- [NO_VALUE] is never set: formatting it clears the property, which unticks the checkbox. -->
-    <SetProperty Action="RestoreNoDesktop" Id="DESKTOP_SHORTCUT" Value="[NO_VALUE]" After="RestoreInstallDir" Sequence="first" Condition='PREV_DESKTOP = "0"' />
+    <SetProperty Action="RestoreNoDesktop" Id="DESKTOP_SHORTCUT" Value="[NO_VALUE]" After="RestoreDataDir" Sequence="first" Condition='PREV_DESKTOP = "0"' />
     <SetProperty Action="RestoreNoFirewall" Id="FIREWALL_RULE" Value="[NO_VALUE]" After="RestoreNoDesktop" Sequence="first" Condition='PREV_FIREWALL = "0"' />
     <SetProperty Action="ScopeText" Id="SCOPE_TEXT" Value="only you" After="RestoreNoFirewall" Sequence="ui" Condition="MSIINSTALLPERUSER = 1" />
     <SetProperty Action="DefaultPrevSettings" Id="PREV_SETTINGS" Value="1" After="PrevSettingsM" Sequence="first" Condition="WIX_UPGRADE_DETECTED AND NOT PREV_SETTINGS" />
-    <SetProperty Action="SettingsChanged" Id="SETTINGS_CHANGED" Value="1" After="DefaultPrevSettings" Sequence="first" Condition="WIX_UPGRADE_DETECTED AND PREV_SETTINGS &lt; $(var.Settings)" />
+    <!-- Options for the employer only (EmployeeSettings = settings version without them) never stop an employee's update. -->
+    <SetProperty Action="SettingsChanged" Id="SETTINGS_CHANGED" Value="1" After="DefaultRole" Sequence="first"
+                 Condition='WIX_UPGRADE_DETECTED AND (PREV_SETTINGS &lt; $(var.EmployeeSettings) OR (ROLE = "employer" AND PREV_SETTINGS &lt; $(var.Settings)))' />
     <Property Id="SCOPE_TEXT" Value="all users" />
     <!-- Checkbox state as "1"/"0" for the registry (an unticked checkbox is an empty property). -->
     <SetProperty Action="DesktopOn" Id="DESKTOP_STATE" Value="1" Before="InstallInitialize" Sequence="execute" Condition="DESKTOP_SHORTCUT" />
@@ -104,6 +112,12 @@
     <StandardDirectory Id="ProgramFiles64Folder">
       <Directory Id="INSTALLFOLDER" Name="Timesheet" />
     </StandardDirectory>
+    <!-- Employer database folder (database.json, certificate.json). Setup never creates nor removes it: the app does, and
+         moves the database there from the previous folder on its next start. Default: the app's own data folder. -->
+    <StandardDirectory Id="AppDataFolder">
+      <Directory Id="DATAFOLDER" Name="Timesheet" />
+    </StandardDirectory>
+    <SetProperty Action="DefaultDataDir" Id="DEFAULT_DATAFOLDER" Value="[AppDataFolder]Timesheet\" Before="CostFinalize" Sequence="execute" />
 
     <Feature Id="Main" Title="Timesheet" AllowAbsent="no">
       <Files Directory="INSTALLFOLDER" Include="!(bindpath.app)\**" />
@@ -118,6 +132,13 @@
         <IniFile Id="SetupRole" Action="addLine" Directory="INSTALLFOLDER" Name="setup.ini" Section="Setup" Key="Role" Value="[ROLE]" />
         <IniFile Id="SetupScope" Action="addLine" Directory="INSTALLFOLDER" Name="setup.ini" Section="Setup" Key="Scope" Value="[SCOPE_INI]" />
         <RemoveFile Id="SetupIni" Directory="INSTALLFOLDER" Name="setup.ini" On="uninstall" />
+      </Component>
+
+      <!-- Saved only when it isn't the default: the default is each Windows user's own data folder, and written down it would
+           be the installing user's (another account's, for an IT deployment). -->
+      <Component Id="DataDir" Directory="INSTALLFOLDER" Condition='ROLE = "employer" AND DATAFOLDER ~&lt;&gt; DEFAULT_DATAFOLDER'>
+        <RegistryValue Root="HKMU" Key="Software\Timesheet" Name="DataDir" Type="string" Value="[DATAFOLDER]" KeyPath="yes" />
+        <IniFile Id="SetupDataDir" Action="addLine" Directory="INSTALLFOLDER" Name="setup.ini" Section="Setup" Key="DataDir" Value="[DATAFOLDER]" />
       </Component>
 
       <!-- Shortcut key paths are named apart from the saved choices: a per-user install writes both to HKCU\Software\Timesheet. -->
@@ -231,7 +252,8 @@
       <Publish Dialog="InstallDirDlg" Control="ChangeFolder" Event="SpawnDialog" Value="BrowseDlg" Order="2" />
 
       <Publish Dialog="OptionsDlg" Control="Back" Event="NewDialog" Value="InstallDirDlg" />
-      <Publish Dialog="OptionsDlg" Control="Next" Event="NewDialog" Value="VerifyReadyDlg" />
+      <Publish Dialog="OptionsDlg" Control="Next" Event="SetTargetPath" Value="DATAFOLDER" Order="1" Condition='ROLE = "employer"' />
+      <Publish Dialog="OptionsDlg" Control="Next" Event="NewDialog" Value="VerifyReadyDlg" Order="2" />
 
       <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="OptionsDlg" Order="1" Condition="NOT Installed" />
       <Publish Dialog="VerifyReadyDlg" Control="Back" Event="NewDialog" Value="MaintenanceTypeDlg" Order="2" Condition="Installed AND NOT PATCH" />
@@ -274,7 +296,9 @@
         <Control Id="Role" Type="Text" X="35" Y="78" Width="310" Height="12" NoPrefix="yes" Text="Setup type: [ROLE_TEXT]" />
         <Control Id="Folder" Type="Text" X="35" Y="92" Width="310" Height="24" NoPrefix="yes" Text="Installed for [SCOPE_TEXT], in [INSTALLFOLDER]" />
         <Control Id="Others" Type="Text" X="35" Y="118" Width="310" Height="12" NoPrefix="yes" Text="Shortcuts and the firewall rule stay as you chose them." />
-        <Control Id="Close" Type="Text" X="25" Y="146" Width="320" Height="36" NoPrefix="yes"
+        <Control Id="DataFolder" Type="Text" X="35" Y="132" Width="310" Height="12" NoPrefix="yes" Text="Database in [DATAFOLDER]"
+                 HideCondition='ROLE &lt;&gt; "employer"' ShowCondition='ROLE = "employer"' />
+        <Control Id="Close" Type="Text" X="25" Y="152" Width="320" Height="36" NoPrefix="yes"
                  Text="Timesheet closes during the update if it is open. Your timesheets and data are not touched." />
         <Control Id="Change" Type="PushButton" X="25" Y="243" Width="100" Height="17" Text="&amp;Change settings..." />
         <Control Id="BottomLine" Type="Line" X="0" Y="234" Width="370" Height="0" />
@@ -290,16 +314,28 @@
 
       <!-- Update that brings setup options: only those added since the installed settings version, all skipped versions
            included. To add an option in settings version N: its control here with ShowCondition="PREV_SETTINGS &lt; N", the same
-           control on the fresh-install pages, and { "since": N, "options": ["Its name"] } in package.json installerSettings. -->
+           control on the fresh-install pages, and { "since": N, "options": ["Its name"] } in package.json installerSettings.
+           An option for the employer only: also ROLE = "employer" in its conditions, and "role": "employer" in package.json. -->
       <Dialog Id="NewSettingsDlg" Width="370" Height="270" Title="!(loc.InstallDirDlg_Title)">
         <Control Id="BannerBitmap" Type="Bitmap" X="0" Y="0" Width="370" Height="44" TabSkip="no" Text="!(loc.InstallDirDlgBannerBitmap)" />
         <Control Id="BannerLine" Type="Line" X="0" Y="44" Width="370" Height="0" />
         <Control Id="Title" Type="Text" X="15" Y="6" Width="300" Height="15" Transparent="yes" NoPrefix="yes" Text="{\WixUI_Font_Title}New options in this update" />
         <Control Id="Description" Type="Text" X="25" Y="23" Width="320" Height="15" Transparent="yes" NoPrefix="yes" Text="[ProductName] [ProductVersion] adds the options below. Everything else you chose is kept." />
+        <Control Id="DataFolderLabel" Type="Text" X="25" Y="62" Width="320" Height="12" NoPrefix="yes" Text="D&amp;atabase folder (employees, timesheets, server certificate):"
+                 HideCondition='ROLE &lt;&gt; "employer" OR PREV_SETTINGS &gt;= 2' ShowCondition='ROLE = "employer" AND PREV_SETTINGS &lt; 2' />
+        <Control Id="DataFolder" Type="PathEdit" X="25" Y="76" Width="260" Height="18" Property="DATAFOLDER" HideCondition='ROLE &lt;&gt; "employer" OR PREV_SETTINGS &gt;= 2' ShowCondition='ROLE = "employer" AND PREV_SETTINGS &lt; 2' />
+        <Control Id="ChangeDataFolder" Type="PushButton" X="290" Y="76" Width="56" Height="17" Text="!(loc.InstallDirDlgChange)" HideCondition='ROLE &lt;&gt; "employer" OR PREV_SETTINGS &gt;= 2' ShowCondition='ROLE = "employer" AND PREV_SETTINGS &lt; 2'>
+          <Publish Property="_BrowseProperty" Value="DATAFOLDER" />
+          <Publish Event="SpawnDialog" Value="BrowseDlg" />
+        </Control>
+        <Control Id="DataFolderText" Type="Text" X="25" Y="98" Width="320" Height="24" NoPrefix="yes"
+                 Text="Can differ from the app folder. Timesheet moves its database there on its next start. Uninstalling never deletes it."
+                 HideCondition='ROLE &lt;&gt; "employer" OR PREV_SETTINGS &gt;= 2' ShowCondition='ROLE = "employer" AND PREV_SETTINGS &lt; 2' />
         <Control Id="Kept" Type="Text" X="25" Y="200" Width="320" Height="24" NoPrefix="yes"
                  Text="Timesheet closes during the update and reopens after. Cancel leaves your current version as it is." />
         <Control Id="BottomLine" Type="Line" X="0" Y="234" Width="370" Height="0" />
         <Control Id="Update" Type="PushButton" ElevationShield="yes" X="212" Y="243" Width="80" Height="17" Default="yes" Text="&amp;Update">
+          <Publish Event="SetTargetPath" Value="DATAFOLDER" Condition='ROLE = "employer"' />
           <Publish Event="SpawnWaitDialog" Value="WaitForCostingDlg" Condition="CostingComplete = 1" />
           <Publish Event="EndDialog" Value="Return" Condition="OutOfDiskSpace &lt;&gt; 1" />
           <Publish Event="SpawnDialog" Value="OutOfDiskDlg" Condition="OutOfDiskSpace = 1" />
@@ -347,6 +383,16 @@
         <Control Id="NoFirewallText" Type="Text" X="25" Y="104" Width="320" Height="48" NoPrefix="yes"
                  Text="Installed only for you, Timesheet can't add the Windows Firewall rule employees need (it requires administrator rights). Windows asks when the server first starts: allow both private and public networks. Or go Back and install for all users."
                  HideCondition='ROLE &lt;&gt; "employer" OR NOT MSIINSTALLPERUSER' ShowCondition='ROLE = "employer" AND MSIINSTALLPERUSER' />
+        <Control Id="DataFolderLabel" Type="Text" X="25" Y="160" Width="320" Height="12" NoPrefix="yes" Text="D&amp;atabase folder (employees, timesheets, server certificate):"
+                 HideCondition='ROLE &lt;&gt; "employer"' ShowCondition='ROLE = "employer"' />
+        <Control Id="DataFolder" Type="PathEdit" X="25" Y="174" Width="260" Height="18" Property="DATAFOLDER" HideCondition='ROLE &lt;&gt; "employer"' ShowCondition='ROLE = "employer"' />
+        <Control Id="ChangeDataFolder" Type="PushButton" X="290" Y="174" Width="56" Height="17" Text="!(loc.InstallDirDlgChange)" HideCondition='ROLE &lt;&gt; "employer"' ShowCondition='ROLE = "employer"'>
+          <Publish Property="_BrowseProperty" Value="DATAFOLDER" />
+          <Publish Event="SpawnDialog" Value="BrowseDlg" />
+        </Control>
+        <Control Id="DataFolderText" Type="Text" X="25" Y="196" Width="320" Height="24" NoPrefix="yes"
+                 Text="Can differ from the app folder. Timesheet moves its database there on its next start. Uninstalling never deletes it."
+                 HideCondition='ROLE &lt;&gt; "employer"' ShowCondition='ROLE = "employer"' />
         <Control Id="BottomLine" Type="Line" X="0" Y="234" Width="370" Height="0" />
         <Control Id="Back" Type="PushButton" X="180" Y="243" Width="56" Height="17" Text="!(loc.WixUIBack)" />
         <Control Id="Next" Type="PushButton" X="236" Y="243" Width="56" Height="17" Default="yes" Text="!(loc.WixUINext)" />
