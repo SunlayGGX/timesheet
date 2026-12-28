@@ -66,6 +66,27 @@ test('partial submission: through the last filled day, today at the latest, the 
   assert.equal(L.dayApproved(pending, '2026-12-09'), false);
 });
 
+test('weeks not submitted: past weeks with hours due or logged on their open days', () => {
+  const p = { contractHours: 40, startDate: '2026-11-25' }, now = '2026-12-23'; // current week: Dec 21
+  const weeks = {
+    '2026-11-30': { submittedThrough: '2026-12-04', entries: [line('2026-12-01', 8)] }, // through Friday, empty weekend: done
+    '2026-12-07': { submittedThrough: '2026-12-09', entries: [line('2026-12-07', 8), line('2026-12-10', 7)] }, // partly
+    '2026-12-21': { entries: [line('2026-12-21', 8)] },
+  };
+  const late = () => L.unsubmitted(p, weeks, {}, now).map(u => [u.ws, u.minutes, u.due]);
+  assert.deepEqual(late(), [['2026-11-23', 0, 24 * 60], ['2026-12-07', 15 * 60, 40 * 60], ['2026-12-14', 0, 40 * 60]]);
+  weeks['2026-11-30'].entries.push(line('2026-12-05', 2)); // worked on Saturday, not sent
+  assert.equal(late()[1][0], '2026-11-30');
+  assert.deepEqual(L.unsubmitted({ contractHours: 40, startDate: '2026-12-19' }, {}, {}, now), []); // started on a Saturday: nothing due yet
+  assert.equal(L.isPastWeek('2026-12-14', '2026-12-20'), false); // Sunday still belongs to its week
+  assert.equal(L.isPastWeek('2026-12-14', '2026-12-21'), true);
+});
+
+test('goalItems: one goal per line, bullets typed by hand dropped', () => {
+  assert.deepEqual(L.goalItems('• Ship v2\n\t- Write docs\n\n•Call Bob\r\n-5% costs\n2 demos'), ['Ship v2', 'Write docs', 'Call Bob', '-5% costs', '2 demos']);
+  assert.deepEqual(L.goalItems(undefined), []);
+});
+
 test('day closure rounds the day to 15 minutes on its last work line', () => {
   const e = [line('2026-12-07', 2), { id: 'b', date: '2026-12-07', minutes: 127, note: '' }, line('2026-12-07', 1, 'illness')];
   assert.equal(L.roundDay(e, '2026-12-07'), true);

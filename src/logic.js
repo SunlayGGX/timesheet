@@ -12,6 +12,7 @@
   const weekDays = ws => Array.from({ length: 7 }, (_, i) => addDays(ws, i));
   const isDate = s => typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s) && toISO(fromISO(s)) === s;
   const isWeekStart = s => isDate(s) && mondayOf(s) === s;
+  const isPastWeek = (ws, now = today()) => ws < mondayOf(now);
 
   // ISO 8601 week of the week starting on Monday `ws` (the week belongs to the year of its Thursday).
   function isoWeek(ws) {
@@ -122,6 +123,17 @@
     return last && last > done ? last : null;
   }
 
+  // Past weeks that still have something to submit, oldest first: hours due or logged on their open days (a week submitted
+  // through Friday with an empty weekend is done). minutes, due: the whole week's.
+  function unsubmitted(emp, weeks, holidays, now = today()) {
+    const out = [];
+    for (let w = mondayOf(startOf(emp)); isPastWeek(w, now); w = addDays(w, 7)) {
+      const done = weeks[w]?.submittedThrough || '', all = lines(emp, w, weeks[w], holidays), due = weekDue(emp, w);
+      if (due > dueThrough(emp, w, done) || worked(all.filter(e => e.date > done)) > 0) out.push({ ws: w, minutes: worked(all), due });
+    }
+    return out;
+  }
+
   // Day closure and submission: the day's total goes to the nearest 15 minutes, the difference on its last work line.
   function roundDay(entries, d) {
     const day = entries.filter(e => e.date === d), total = worked(day);
@@ -130,6 +142,12 @@
     if (line) line.minutes += diff;
     return !!line;
   }
+
+  /* ---------- goals ---------- */
+
+  // Goals are stored as text, one per line. Text typed before 0.6.0 can have its own bullets: they are dropped.
+  const GOAL_MAX = 2000;
+  const goalItems = text => String(text ?? '').split('\n').map(s => s.replace(/^\s*(?:[•◦▪·]\s*|[-*–—]\s+)/, '').trim()).filter(Boolean);
 
   /* ---------- hours debt ---------- */
 
@@ -283,10 +301,10 @@
     .replace(/^-+|-+$/g, '').toLowerCase() || 'employee';
 
   return {
-    toISO, fromISO, addDays, today, mondayOf, weekDays, isDate, isWeekStart, isoWeek, weekNumber, weekLabel,
+    toISO, fromISO, addDays, today, mondayOf, weekDays, isDate, isWeekStart, isPastWeek, isoWeek, weekNumber, weekLabel,
     fmt, toHours, parseHours, DAY_MAX, worked, dayTotal,
     contracts, startOf, contractAt, currentContract, isWorkingDay, isWeekDay, dailyShare, dueThrough, weekDue, dueSoFar, holidayLines, lines,
-    weekStatus, normalizeWeek, dayLocked, dayApproved, submitThrough, roundDay,
+    weekStatus, normalizeWeek, dayLocked, dayApproved, submitThrough, unsubmitted, roundDay, GOAL_MAX, goalItems,
     debt, debtLevel, limitLevel, BUCKETS, KIND_LABEL, contractYear, balances, vacationReminderFrom,
     cleanEntries, exportJSON, toCSV, slug, isNewer, timerMs, comboOf,
   };

@@ -101,7 +101,7 @@ function startServer() {
   server?.close();
   server?.closeAllConnections();
   serverError = null;
-  server = createServer(db, serverCert(), { onChange: notify, holidays });
+  server = createServer(db, serverCert(), { onChange: notify, onLive: () => send('live', server.live()), holidays });
   server.on('error', e => {
     serverError = e.code === 'EADDRINUSE' ? `Port ${db.data.settings.port} is already used by another program.` : e.message;
     notify();
@@ -121,6 +121,21 @@ function exportWeek(emp, ws, doc) {
 // Employee: one long-lived connection to the employer. The first message is the full pull,
 // then the employer pushes fresh data whenever something changes. Reconnects on its own.
 let events = null;
+// The employer sees whether the timer runs, only while connected: sent when connecting, then at each change. Nothing else about it.
+let reported = null, reporting = false; // reported: the state the employer has (null: not connected)
+const timerState = () => (!local.data.timer ? 'off' : local.data.timer.pausedAt ? 'paused' : 'running');
+async function reportTimer() {
+  if (reporting) return; // the loop below picks the newest state up
+  reporting = true;
+  try {
+    while (reported !== null && reported !== timerState()) {
+      const timer = timerState();
+      (await employerRequest(local.data.server, 'PUT', '/api/timer', { body: { timer }, signal: AbortSignal.timeout(8000) })).resume();
+      reported = timer;
+    }
+  } catch { /* sent at the next change, or when reconnecting */ }
+  reporting = false;
+}
 function connectEvents() {
   events?.abort();
   const creds = local.data.server;
@@ -132,23 +147,27 @@ function connectEvents() {
   (async () => {
     try {
       alive();
-      const res = await employerRequest(creds, 'GET', '/api/events', { signal: ctl.signal });
+      const timer = timerState(), res = await employerRequest(creds, 'GET', `/api/events?timer=${timer}`, { signal: ctl.signal });
       if (res.statusCode === 401) { clearTimeout(watchdog); res.destroy(); return send('remote-status', 'denied'); }
       if (res.statusCode !== 200) throw new Error(`HTTP ${res.statusCode}`);
       send('remote-status', 'online');
+      reported = timer;
+      reportTimer(); // it may have changed while connecting
       res.setEncoding('utf8');
       let buffer = '';
       for await (const chunk of res) {
         alive();
         buffer += chunk;
         for (let i; (i = buffer.indexOf('\n\n')) >= 0; buffer = buffer.slice(i + 2)) {
-          const data = buffer.slice(0, i).split('\n').filter(l => l.startsWith('data: ')).map(l => l.slice(6)).join('\n');
+          const message = buffer.slice(0, i).split('\n'), data = message.filter(l => l.startsWith('data: ')).map(l => l.slice(6)).join('\n');
           if (data) send('remote-snapshot', JSON.parse(data));
+          for (const l of message) if (l.startsWith('ask: ') && L.isWeekStart(l.slice(5))) send('ask-submit', l.slice(5));
         }
       }
     } catch { /* offline, aborted or dropped: handled below */ }
     clearTimeout(watchdog);
     if (events !== ctl) return; // replaced by a newer connection
+    reported = null;
     send('remote-status', 'offline');
     setTimeout(() => { if (events === ctl) connectEvents(); }, 5000);
   })();
@@ -229,8 +248,18 @@ handle('local:save', data => {
   local.save();
   nativeTheme.themeSource = data.theme || 'system';
   if (data.role === 'employer' && !server) startServer();
+  if (data.role === 'employee') reportTimer();
 });
 handle('events:start', connectEvents);
+handle('show', showWindow);
+// The employer asks for a week: a Windows dialog over the other programs (owned by an invisible topmost window), also when
+// Timesheet is in the background. 0: Submit, 1: Check first, 2: Not Yet. Enter is "Check first": the dialog can come up while typing.
+handle('askSubmit', async (message, detail) => {
+  const top = new BrowserWindow({ show: false, alwaysOnTop: true, width: 400, height: 200 });
+  try {
+    return (await dialog.showMessageBox(top, { type: 'question', title: 'Timesheet', noLink: true, defaultId: 1, cancelId: 2, buttons: ['Submit', 'Check first', 'Not Yet'], message, detail })).response;
+  } finally { top.destroy(); }
+});
 handle('pickDir', async () => (await dialog.showOpenDialog(win, { properties: ['openDirectory', 'createDirectory'] })).filePaths[0]);
 handle('openPath', p => { fs.mkdirSync(p, { recursive: true }); return shell.openPath(p); });
 handle('showFile', p => shell.showItemInFolder(p));
@@ -394,7 +423,7 @@ async function autoUpdate() {
   try { ready = await downloadUpdate(); } catch { /* tried again at the next check */ }
 }
 function calmInstall() {
-  if (!ready || !autoOn() || win?.isVisible() || powerMonitor.getSystemIdleTime() < IDLE_SECONDS) return;
+  if (!ready || !autoOn() || win?.isVisible() || BrowserWindow.getAllWindows().length > 1 /* a question waits: askSubmit */ || powerMonitor.getSystemIdleTime() < IDLE_SECONDS) return;
   installUpdate(ready, { background: true });
   ready = null;
 }
@@ -438,7 +467,7 @@ handle('remote', async (method, route, body, creds = local.data.server) => {
 handle('db:get', () => ({
   ...db.data, serverError, dbFile: db.file, hostname: os.hostname(), adapters: adapters(os.networkInterfaces()),
   address: publicAddress(db.data.settings, os.networkInterfaces(), os.hostname()), fingerprint: serverCert().fingerprint,
-  holidays: holidays(),
+  holidays: holidays(), live: server?.live() ?? {},
 }));
 // Contract terms sent by the employer's forms, checked. Returns an error message or the clean terms.
 function contractTerms(t) {
@@ -587,12 +616,22 @@ handle('db:reviewRequest', (id, status, comment) => {
 // The employer's part of a week goal (date null) or a day goal.
 handle('db:goal', (empId, ws, date, text) => {
   if (!L.isWeekStart(ws) || (date && !L.weekDays(ws).includes(date))) return { error: 'Invalid day' };
+  if (L.isPastWeek(ws)) return { error: "The goals of a past week can't be changed." };
   const doc = L.normalizeWeek((db.data.weeks[empId] ??= {})[ws] ??= { entries: [] }, ws);
   doc.goals ??= { week: { employer: '', employee: '' }, days: {} };
   const slot = date ? (doc.goals.days[date] ??= { employer: '', employee: '' }) : doc.goals.week;
-  slot.employer = String(text ?? '').slice(0, 500);
+  slot.employer = String(text ?? '').slice(0, L.GOAL_MAX);
   db.save();
   pushToEmployees();
+  return {};
+});
+// Asks the employee to submit a past week: a dialog on their computer, when their Timesheet is on.
+handle('db:askSubmit', (empId, ws) => {
+  const emp = db.data.employees.find(e => e.id === empId), timer = server?.live()[empId];
+  if (!emp || !L.unsubmitted(emp, db.data.weeks[empId] ?? {}, holidays()).some(u => u.ws === ws)) return { error: 'This week is already submitted.' };
+  if (!timer) return { error: `${emp.name}'s Timesheet isn't connected right now: ask again when it is.` };
+  if (timer === 'old') return { error: `${emp.name} has an older Timesheet: it must be updated to 0.6.0 first.` };
+  server.ask(empId, ws);
   return {};
 });
 

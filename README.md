@@ -1,6 +1,6 @@
 # Timesheet
 
-**[Download for Windows (v0.5.0)](https://sunlayggx.github.io/timesheet/)**
+**[Download for Windows (v0.6.0)](https://sunlayggx.github.io/timesheet/)**
 
 Desktop app for weekly timesheets. You pick a role on each PC the first time the app opens.
 
@@ -20,8 +20,8 @@ Uninstall from **Settings › Apps** or **Programs and Features**. Uninstalling 
 
 Silent install (IT deployment). A silent install is for all users (run it elevated); `MSIINSTALLPERUSER=1` installs only for the current user, with no administrator rights. Updating a per-user copy silently also needs `MSIINSTALLPERUSER=1`:
 ```
-msiexec /i Timesheet-0.5.0-x64.msi /qn ROLE=employer
-msiexec /i Timesheet-0.5.0-x64.msi /qn ROLE=employee MSIINSTALLPERUSER=1 DESKTOP_SHORTCUT=""
+msiexec /i Timesheet-0.6.0-x64.msi /qn ROLE=employer
+msiexec /i Timesheet-0.6.0-x64.msi /qn ROLE=employee MSIINSTALLPERUSER=1 DESKTOP_SHORTCUT=""
 ```
 `INSTALLFOLDER="D:\Apps\Timesheet\"` picks the app folder; `DATAFOLDER="D:\TimesheetData\"` the employer's database folder (left out: each Windows user's `%APPDATA%\Timesheet`); `FIREWALL_RULE=""` skips the firewall rule (all-users employer only). An update always keeps the scope of the installed copy.
 
@@ -58,7 +58,16 @@ The employer can set a **warning** and a **hard** limit (company rules, in hours
 - The employee is reminded once a day when the vacation left must be requested now to be taken before the reset.
 
 ## Goals
-A week goal shows above the week; day goals show when hovering a day (a flag marks days with one). Employer and employee each write their own part: the employee can't change the employer's. Edit the week goal from its bar, a day goal from the day's right-click menu.
+The week's goals show above the week; day goals show when hovering a day (a flag marks days with some). Employer and employee each keep their own list: the employee can't change the employer's. Edit the week's from the bar, a day's from the day's right-click menu.
+- One field per goal: **Add a goal** (or Enter) adds one, the bin removes one.
+- The week's dialog shows the previous week's goals, both sides', read-only; **Carry over** copies one into your list.
+- Only the current week and later ones can be changed. Goals changed offline and sent once their week is over are refused, and the employee is told.
+
+## Weeks not submitted, and timers (employer)
+- **Home** shows how many past weeks each employee has not submitted; so does the employee's page. Click it for the list, click a week to open it. The current week and later ones never count, nor a week whose only open days have no hours due or logged.
+- Right-click a week in that list: **Ask to submit**. If the employee's Timesheet is on (in the background too), a Windows dialog there shows the week and its hours, with **Submit**, **Check first** (opens that week) and **Not Yet**. Not connected: the item is disabled; nothing is kept for later.
+- Each employee shows **Timer on**, **Timer paused**, **No timer** or **Not connected**, live; **Timer on now** on Home lists those with a timer running. Only that state is sent, not the timer's task or time, and no history is kept.
+- Both need Timesheet 0.6.0 on the employee's side too.
 
 ## Typing hours
 `7.5`, `7,5`, `7:30`, `7h30`, `7h`, `45m`.

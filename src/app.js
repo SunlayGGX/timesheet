@@ -24,6 +24,7 @@ const P = {
   flag: '<path d="M5 21V4M5 4h11l-2 4 2 4H5"/>',
   sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
   alert: '<path d="M12 9v4M12 17h.01"/><path d="M10.3 3.9L1.8 18a2 2 0 001.7 3h17a2 2 0 001.7-3L13.7 3.9a2 2 0 00-3.4 0z"/>',
+  trash: '<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v5M14 11v5"/>',
   home: '<path d="M3 11l9-8 9 8"/><path d="M5 9.5V20h14V9.5"/>',
 };
 const ico = name => `<svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${P[name]}</svg>`;
@@ -98,11 +99,13 @@ async function start() {
   if (isEmployer()) {
     db = await call('db:get');
     window.api.onDbChanged(reloadDb);
+    window.api.onLive(live => { db.live = live; renderLive(); });
     render(); // Home: no employee picked
     checkLimits();
   } else {
     for (const [w, doc] of Object.entries(local.cache.weeks)) L.normalizeWeek(doc, w); // weeks saved by 0.0.x
     window.api.onRemote((kind, data) => (kind === 'snapshot' ? applySnapshot(data) : setOnline({ online: true, offline: false, denied: 'denied' }[data])));
+    window.api.onAskSubmit(askedToSubmit);
     closeDays();
     render();
     if (local.server) call('events:start'); else openConnect(true);
@@ -181,14 +184,16 @@ function renderGoal() {
   el.hidden = !p;
   if (!p) return;
   const g = weekDoc().goals?.week ?? {}, mine = isEmployer() ? 'employer' : 'employee';
-  const parts = [['employer', isEmployer() ? 'You' : 'Employer'], ['employee', isEmployer() ? p.name : 'You']].filter(([who]) => g[who]);
-  el.innerHTML = `${ico('flag')}<b>Week goal</b>` +
-    (parts.length ? `<span class="goal-text">${parts.map(([who, label]) => `<span class="goal-part"><small>${esc(label)}</small>${esc(g[who])}</span>`).join('')}</span>` : '<span class="muted">None set</span>') +
-    `<span class="spacer"></span><button class="btn link" data-act="weekGoal">${g[mine] ? 'Edit your goal' : 'Set your goal'}</button>`;
+  const parts = goalParts(g), lines = items => (items.length > 1 ? items.map(x => `• ${x}`) : items).join('\n');
+  el.innerHTML = `${ico('flag')}<b>Week goals</b>` +
+    (parts.length ? `<span class="goal-text">${parts.map(([label, items]) => `<span class="goal-part"><small>${esc(label)}</small><span>${esc(lines(items))}</span></span>`).join('')}</span>` : '<span class="muted">None set</span>') +
+    (L.isPastWeek(ws) ? '' : `<span class="spacer"></span><button class="btn link" data-act="weekGoal">${g[mine] ? 'Edit your goals' : 'Set your goals'}</button>`);
   const box = el.querySelector('.goal-text');
   // Full text as a tooltip only when it overflows its 4 lines; checked on hover since a resize changes that.
-  if (box) box.onmouseenter = () => { box.title = box.scrollHeight > box.clientHeight ? parts.map(([who, label]) => `${label}: ${g[who]}`).join('\n') : ''; };
+  if (box) box.onmouseenter = () => { box.title = box.scrollHeight > box.clientHeight ? parts.map(([label, items]) => `${label}: ${items.join(' · ')}`).join('\n') : ''; };
 }
+// Both sides' goals of a week or a day, to show: [[whose, goals]], without the empty ones.
+const goalParts = g => [[isEmployer() ? 'You' : 'Employer', L.goalItems(g?.employer)], [isEmployer() ? profile().name : 'You', L.goalItems(g?.employee)]].filter(([, items]) => items.length);
 
 function renderSummary() {
   const el = $('#summary'), p = profile();
@@ -210,7 +215,7 @@ function renderSummary() {
   const b = balancesOf(), free = b.free || grantsOf().some(g => g.bucket === 'free');
   el.innerHTML = `
     <div class="sum-hours">
-      <div class="sum-total"><b>${L.fmt(total)}</b><span>of ${fmtH(contract)}${isEmployer() ? ` · ${esc(p.name)}` : ''}</span></div>
+      <div class="sum-total"><b>${L.fmt(total)}</b><span>of ${fmtH(contract)}${isEmployer() ? ` · ${esc(p.name)}` : ''}</span>${isEmployer() ? `<span data-live="${esc(p.id)}">${liveTag(p.id)}</span>` : ''}</div>
       <div class="progress${left <= 0 ? ' done' : ''}"><i style="width:${pct}%"></i></div>
       <div class="sum-sub">${left > 0 ? `${fmtH(left)} ${ws < current ? 'short' : 'left to complete the week'}` : left < 0 ? `${fmtH(-left)} over contract` : 'Contract hours complete'}${pace}</div>
       <div class="bal" title="Leave left until ${longDate(b.resetOn)}, the contract anniversary. Granted hours last until their expiry date.">${ico('sun')}
@@ -234,8 +239,9 @@ function statusMeta(doc) {
 
 function summaryButtons(doc) {
   if (isEmployer()) {
-    if (doc.status === 'submitted') return `<button class="btn" data-act="return">${ico('undo')} Return…</button><button class="btn good" data-act="approve">${ico('check')} Approve through ${shortDay(doc.submittedThrough)}</button>`;
-    return doc.approvedThrough ? `<button class="btn" data-act="return">${ico('undo')} Reopen…</button>` : '';
+    const n = lateWeeks(profile()).length, late = n ? `<button class="btn" data-act="late">${n} not submitted</button>` : '';
+    if (doc.status === 'submitted') return `${late}<button class="btn" data-act="return">${ico('undo')} Return…</button><button class="btn good" data-act="approve">${ico('check')} Approve through ${shortDay(doc.submittedThrough)}</button>`;
+    return late + (doc.approvedThrough ? `<button class="btn" data-act="return">${ico('undo')} Reopen…</button>` : '');
   }
   const out = [], through = L.submitThrough(profile(), ws, doc, hol());
   if (doc.status === 'submitted') out.push(`<button class="btn" data-act="recall">${ico('undo')} Recall</button>`);
@@ -282,8 +288,7 @@ function renderGrid() {
     if (!lines.length) lines.push(['', '<td class="ro r muted">—</td><td class="ro"></td><td></td>']);
     const total = L.worked([...rows, ...dayAuto]), weekend = L.fromISO(d).getDay() % 6 === 0;
     const g = doc.goals?.days?.[d] ?? {};
-    const tip = [h[d] && `${h[d].kind === 'given' ? 'Given day' : 'Holiday'}: ${h[d].name}`, g.employer && `Employer's goal: ${g.employer}`,
-      g.employee && `${isEmployer() ? "Employee's" : 'Your'} goal: ${g.employee}`].filter(Boolean).join('\n');
+    const tip = [h[d] && `${h[d].kind === 'given' ? 'Given day' : 'Holiday'}: ${h[d].name}`, ...goalParts(g).map(([label, items]) => `${label} (goals): ${items.join(' · ')}`)].filter(Boolean).join('\n');
     const state = L.dayApproved(doc, d) ? ['approved', 'Approved'] : L.dayLocked(doc, d) ? ['pending', 'Submitted'] : null;
     const dayCell = `<td class="day-cell" rowspan="${lines.length}"${tip ? ` title="${esc(tip)}"` : ''}>
       <div class="dname">${shortDay(d)}${d === today ? '<span class="today-pill">Today</span>' : ''}${g.employer || g.employee ? `<span class="goal-dot">${ico('flag')}</span>` : ''}</div>
@@ -472,7 +477,7 @@ function dayMenu(e) {
     if (entry && open && !entry.kind && d === L.today()) items.push(['Resume timer on this task', () => resumeTimer(entry)]);
     if (items.length) items.push('-');
   }
-  items.push(['Day goal…', () => editGoal(d)]);
+  items.push(['Day goals…', () => editGoal(d), L.isPastWeek(ws) && 'Past week', L.isPastWeek(ws)]);
   if (!isEmployer()) {
     const b = balancesOf(), work = L.isWorkingDay(p, d), weekDay = L.isWeekDay(company(), d); // leave: weekdays only
     items.push('-',
@@ -511,7 +516,7 @@ function undo(redo) {
   to.push({ w: step.w, doc: structuredClone(cur) });
   // vacation lines come from the employer: keep the current ones
   cur.entries = [...step.doc.entries.filter(e => e.kind !== 'vacation'), ...cur.entries.filter(e => e.kind === 'vacation')];
-  cur.goals = step.doc.goals;
+  if (!L.isPastWeek(step.w)) cur.goals = step.doc.goals;
   markDirty(step.w);
   ws = step.w;
   render();
@@ -537,22 +542,70 @@ function closeDays() {
 }
 
 async function editGoal(date) {
-  const mine = isEmployer() ? 'employer' : 'employee', doc = weekDoc();
-  const cur = (date ? doc.goals?.days?.[date] : doc.goals?.week)?.[mine] ?? '';
-  const text = await promptModal(date ? `Goal for ${day(date, { weekday: 'long', month: 'short', day: 'numeric' })}` : `Goal for week ${L.weekNumber(ws)}`,
-    isEmployer() ? `Your goal (${profile().name} sees it and can add their own)` : 'Your goal (your employer sees it too)', 'Save goal', cur, 500);
+  const w = ws, id = empId, mine = isEmployer() ? 'employer' : 'employee', doc = weekDoc();
+  const text = await goalsModal(date ? `Goals for ${day(date, { weekday: 'long', month: 'short', day: 'numeric' })}` : `Goals for week ${L.weekNumber(w)}`,
+    isEmployer() ? `${profile().name} sees your goals and can add their own.` : 'Your employer sees your goals too.',
+    L.goalItems((date ? doc.goals?.days?.[date] : doc.goals?.week)?.[mine]), date ? null : L.addDays(w, -7));
   if (text === null) return;
   if (isEmployer()) {
-    const r = await call('db:goal', empId, ws, date, text);
+    const r = await call('db:goal', id, w, date, text);
     if (r.error) toast(r.error, 'bad');
     return reloadDb();
   }
-  checkpoint();
-  const own = ensureWeek();
+  if (L.isPastWeek(w)) return toast("The goals of a past week can't be changed.", 'bad'); // the week ended while the dialog was open
+  checkpoint(w);
+  const own = ensureWeek(w);
   own.goals ??= { week: { employer: '', employee: '' }, days: {} };
   (date ? (own.goals.days[date] ??= { employer: '', employee: '' }) : own.goals.week).employee = text;
-  markDirty(ws);
+  markDirty(w);
   render();
+}
+
+// List of goals, one field each. lastWeek: its goals, both sides', show above, read-only, each with a button to carry it over.
+// Resolves to the goals as stored (one per line), null when cancelled.
+function goalsModal(title, hint, items, lastWeek) {
+  const row = (v = '') => `<div class="goal-row"><input maxlength="500" value="${esc(v)}" aria-label="Goal" placeholder="Type a goal"><button type="button" class="icon-btn" data-act="del" title="Remove this goal" aria-label="Remove this goal">${ico('trash')}</button></div>`;
+  const last = lastWeek ? goalParts(weekDoc(lastWeek).goals?.week) : [];
+  return new Promise(resolve => {
+    const { el, close } = modal(`<h2>${esc(title)}</h2><p class="muted">${esc(hint)}</p>
+      ${lastWeek ? `<h3>Previous week (week ${L.weekNumber(lastWeek)})</h3><div class="goal-last">${last.flatMap(([label, list]) => list.map(x =>
+        `<div class="goal-row"><span><small>${esc(label)}</small>${esc(x)}</span><button type="button" class="btn sm" data-act="carry" data-goal="${esc(x)}"></button></div>`)).join('') || '<div class="empty-sm">No goals that week.</div>'}</div>
+      <h3>Your goals</h3>` : ''}
+      <div class="goal-list">${(items.length ? items : ['']).map(row).join('')}</div>
+      <button type="button" class="btn sm" data-act="add">${ico('plus')} Add a goal</button>
+      <div class="err"></div>
+      <div class="modal-actions"><button class="btn" data-close>Cancel</button><button class="btn primary" data-act="save">Save goals</button></div>`, { wide: true, onClose: () => resolve(null) });
+    const list = el.querySelector('.goal-list'), values = () => [...list.querySelectorAll('input')].map(i => i.value.trim()).filter(Boolean);
+    const add = (v, after) => {
+      if (after) after.insertAdjacentHTML('afterend', row(v)); else list.insertAdjacentHTML('beforeend', row(v));
+      (after?.nextElementSibling ?? list.lastElementChild).querySelector('input').focus();
+    };
+    const refresh = () => { // a goal already in the list can't be carried over twice
+      const have = values();
+      for (const b of el.querySelectorAll('[data-act=carry]')) { b.disabled = have.includes(b.dataset.goal); b.textContent = b.disabled ? 'In your goals' : 'Carry over'; }
+    };
+    const save = () => {
+      const text = values().join('\n');
+      if (text.length > L.GOAL_MAX) return (el.querySelector('.err').textContent = `Too long: ${text.length} characters, ${L.GOAL_MAX} at most for all your goals.`);
+      resolve(text);
+      close();
+    };
+    el.oninput = refresh;
+    el.onkeydown = e => { if (e.key === 'Enter' && e.target.matches('.goal-list input')) { e.preventDefault(); add('', e.target.closest('.goal-row')); } };
+    el.onclick = e => {
+      const b = e.target.closest('[data-act]'), act = b?.dataset.act;
+      if (act === 'save') return save();
+      if (act === 'add') add('');
+      if (act === 'del') { b.closest('.goal-row').remove(); (list.querySelector('input') ?? el).focus(); }
+      if (act === 'carry') {
+        for (const r of list.querySelectorAll('.goal-row')) if (!r.querySelector('input').value.trim()) r.remove();
+        add(b.dataset.goal);
+      }
+      if (act) refresh();
+    };
+    refresh();
+    list.querySelector('input').focus();
+  });
 }
 
 /* ---------- header controls ---------- */
@@ -568,6 +621,7 @@ function bindChrome() {
   $('#settingsBtn').onclick = () => (isEmployer() ? openEmployerSettings() : openEmployeeSettings());
   $('#reviewBtn').onclick = e => openQueue(e.currentTarget);
   $('#homeReview').onclick = ev => queueClick(ev, () => {});
+  $('#homeTimers').onclick = ev => queueClick(ev, () => {});
   $('#homePeople').onclick = peopleClick;
   $('#syncBtn').onclick = () => (!local.server || online === 'denied' ? openConnect(false) : call('events:start'));
   $('#goalbar').onclick = e => { if (e.target.closest('[data-act=weekGoal]')) editGoal(null); };
@@ -578,6 +632,7 @@ function bindChrome() {
       approve: () => review('approved'), return: () => review('rejected'),
       connect: () => openConnect(false),
       leave: () => openLeave(e.target.closest('[data-act]')),
+      late: () => openLate(e.target.closest('[data-act]'), profile()),
     })[act]?.();
   };
   addEventListener('contextmenu', e => {
@@ -642,6 +697,7 @@ async function pushDirty() {
       }
       pushError = '';
       if (r.body.ignored) toast(`Some days of week ${L.weekNumber(w)} were already approved, so your changes to them were not applied.`, 'warn');
+      if (r.body.goalsIgnored) toast(`Week ${L.weekNumber(w)} is over, so your changes to its goals were not applied.`, 'warn', 8000);
       if (local.dirty[w] === rev) { local.cache.weeks[w] = r.body.week; delete local.dirty[w]; } else editedMeanwhile = true;
       setOnline(true);
     }
@@ -714,12 +770,21 @@ function remindVacation() {
   toast(`You still have ${fmtH(b.vacation)} of vacation to take before ${longDate(b.resetOn)}. Requests need ${notice} days' notice.`, 'warn', 10000);
 }
 
+// The last day a submission of week `w` would cover. null, after saying why, when there is nothing to submit or the timer counts there.
+function submittable(w) {
+  const through = L.submitThrough(profile(), w, weekDoc(w), hol()), t = local.timer;
+  if (!through) toast('Nothing new to submit: fill a day first.', 'warn');
+  else if (t && t.date <= through && L.mondayOf(t.date) === w) toast('Stop the timer before submitting that day.', 'warn');
+  else return through;
+  return null;
+}
+const openFrom = (w, doc) => (doc.submittedThrough ? L.addDays(doc.submittedThrough, 1) : w);
+const openDays = (w, doc, through) => L.weekDays(w).filter(d => d >= openFrom(w, doc) && d <= through);
+
 async function submitWeek() {
-  const w = ws, p = profile(), doc = ensureWeek(w), through = L.submitThrough(p, w, doc, hol());
-  if (!through) return toast('Nothing new to submit: fill a day first.', 'warn');
-  if (local.timer && local.timer.date <= through && L.mondayOf(local.timer.date) === w) return toast('Stop the timer before submitting that day.', 'warn');
-  const from = doc.submittedThrough ? L.addDays(doc.submittedThrough, 1) : w;
-  const days = L.weekDays(w).filter(d => d >= from && d <= through), rounded = structuredClone(doc.entries);
+  const w = ws, p = profile(), doc = ensureWeek(w), through = submittable(w);
+  if (!through) return;
+  const from = openFrom(w, doc), days = openDays(w, doc, through), rounded = structuredClone(doc.entries);
   for (const d of days) L.roundDay(rounded, d);
   const all = L.lines(p, w, { ...doc, entries: rounded }, hol());
   const total = L.worked(all.filter(e => days.includes(e.date))), due = L.dueThrough(p, w, through) - L.dueThrough(p, w, L.addDays(from, -1));
@@ -728,15 +793,39 @@ async function submitWeek() {
     <p><b>${fmtH(total)}</b> logged for ${range(from, through)} · ${fmtH(due)} due.</p>
     <p>${left > 0 ? `<span class="tx-warn">${fmtH(left)} short</span> — added to your hours debt.` : left < 0 ? `<span class="tx-good">${fmtH(-left)} over</span> — taken off your hours debt.` : 'Exactly your contract hours.'}</p>
     <p class="muted">Each day is rounded to the nearest 15 minutes. These days are locked until your employer reviews them; you can recall them before then.${through < end ? ' Later days of the week stay open for your next submission.' : ''}${online === true ? '' : ' You are offline: it will be sent as soon as your employer is reachable.'}</p>`, `${ico('send')} Submit`);
-  if (!ok) return;
-  checkpoint(w);
-  for (const d of days) L.roundDay(doc.entries, d);
+  if (ok) submitDays(w, through);
+}
+
+function submitDays(w, through) {
+  const doc = ensureWeek(w);
+  for (const d of openDays(w, doc, through)) L.roundDay(doc.entries, d);
   undoStack.length = redoStack.length = 0; // a submission can't be undone, only recalled
   Object.assign(doc, { submittedThrough: through, submittedAt: new Date().toISOString(), rejected: false });
   doc.status = L.weekStatus(doc);
   markDirty(w, true);
   render();
   toast(online === true ? 'Timesheet submitted' : 'Timesheet submitted on this computer — it will be sent once you are back online', 'good');
+}
+
+// The employer asks for past weeks: one Windows dialog at a time, one per week.
+let asks = Promise.resolve();
+const asked = new Set();
+function askedToSubmit(w) {
+  if (asked.has(w)) return;
+  asked.add(w);
+  asks = asks.then(() => answerAsk(w)).catch(() => {}).finally(() => asked.delete(w));
+}
+async function answerAsk(w) {
+  const week = profile() && L.unsubmitted(profile(), weeks(), hol()).find(u => u.ws === w);
+  if (!week) return; // submitted meanwhile
+  const answer = await call('askSubmit', `Your employer asks for your timesheet of ${L.weekLabel(w)}. Can you submit it?`,
+    `Week ${L.weekNumber(w)}: ${fmtH(week.minutes)} logged, ${fmtH(week.due)} due.\n\nSubmitted days are locked until your employer reviews them.`);
+  if (answer === 2) return;
+  const through = answer === 0 && submittable(w);
+  if (through) return submitDays(w, through);
+  ws = w; // Check first, or it can't be submitted as is
+  render();
+  call('show');
 }
 
 function recallWeek() {
@@ -1128,6 +1217,7 @@ function keysClick(e, el) {
 const pendingReviews = () => db.employees
   .flatMap(e => Object.entries(db.weeks[e.id] ?? {}).filter(([, d]) => d.status === 'submitted').map(([w]) => ({ e, w })))
   .sort((a, b) => a.w.localeCompare(b.w));
+const lateWeeks = e => L.unsubmitted(e, db.weeks[e.id] ?? {}, db.holidays);
 const pendingRequests = () => db.requests.filter(r => r.status === 'pending').sort((a, b) => a.from.localeCompare(b.from));
 const connCode = e => `https://${db.address}:${db.settings.port}#${e.token}.${db.fingerprint}`;
 const empBalances = e => L.balances(e, db.weeks[e.id] ?? {}, db.grants.filter(g => g.employeeId === e.id));
@@ -1157,6 +1247,38 @@ function queueHtml() {
         <button class="btn sm" data-act="refuse">Refuse</button><button class="btn sm good" data-act="grant">Approve</button>
       </div>`;
     }).join('') : '');
+}
+
+// An employee's past weeks not submitted yet. Click: opens the week. Right-click: asks the employee for it.
+function openLate(anchor, e) {
+  const { el, close } = popover(anchor, `<div class="pop-title">${esc(e.name)} · not submitted yet</div>${lateWeeks(e).map(u => `
+    <button class="qitem" data-e="${esc(e.id)}" data-w="${u.ws}"><span class="qtext"><b>${L.weekLabel(u.ws)}</b><small>Week ${L.weekNumber(u.ws)}${
+      db.weeks[e.id]?.[u.ws]?.status === 'rejected' ? ' · returned' : db.weeks[e.id]?.[u.ws]?.submittedThrough ? ' · partly submitted' : ''}</small></span>
+      <span class="qh">${L.fmt(u.minutes)} of ${fmtH(u.due)}</span></button>`).join('') || `<div class="empty-sm">${ico('check')} Everything is submitted.</div>`}
+    <p class="hint">Right-click a week to ask ${esc(e.name)} to submit it.</p>`, { wide: true });
+  el.onclick = ev => queueClick(ev, close);
+  el.oncontextmenu = ev => {
+    const w = ev.target.closest('.qitem')?.dataset.w;
+    if (!w) return;
+    ev.preventDefault();
+    contextMenu(ev.clientX, ev.clientY, [['Ask to submit', async () => {
+      const r = await call('db:askSubmit', e.id, w);
+      toast(r.error ?? `${e.name} was asked to submit week ${L.weekNumber(w)}`, r.error ? 'warn' : 'good', 5000);
+    }, !db.live[e.id] && 'Not connected', !db.live[e.id]]]);
+  };
+}
+
+// Timers right now, as the connected employees report them.
+const LIVE = { running: ['on', 'Timer on'], paused: ['warn', 'Timer paused'], off: ['off', 'No timer'], old: ['off', 'Timer unknown', 'This employee has a Timesheet older than 0.6.0'] };
+function liveTag(id) {
+  const [cls, text, title = ''] = LIVE[db.live[id]] ?? ['off', 'Not connected', "Their Timesheet is closed or can't reach this computer, so the timer isn't known"];
+  return `<span class="kind k-${cls}" title="${esc(title)}">${text}</span>`;
+}
+function renderLive() {
+  for (const el of document.querySelectorAll('[data-live]')) el.innerHTML = liveTag(el.dataset.live);
+  const on = db.employees.filter(e => db.live[e.id] === 'running');
+  $('#homeTimers').innerHTML = `<div class="card-head"><h2>Timer on now${on.length ? ` (${on.length})` : ''}</h2></div>${on.map(e => `
+    <button class="qitem" data-e="${esc(e.id)}" data-w="${L.mondayOf(L.today())}"><span class="avatar sm">${esc(initials(e.name))}</span><span class="qtext"><b>${esc(e.name)}</b></span></button>`).join('') || '<div class="empty-sm">Nobody has a timer running.</div>'}`;
 }
 
 function openQueue(anchor) {
@@ -1206,18 +1328,20 @@ function renderHome() {
   $('#homePeople').innerHTML = `<div class="card-head"><h2>Employees</h2>${db.employees.length ? '<button class="btn sm" data-act="give">Give hours…</button>' : ''}<button class="btn sm primary" data-act="add">${ico('plus')} Add employee</button></div>
     <p class="hint">Each employee connects with their own code. Send it privately — anyone holding it can log hours as that person.</p>
     <div class="people">${db.employees.map(e => {
-      const b = empBalances(e), lim = L.limitLevel(L.debt(e, db.weeks[e.id] ?? {}, db.holidays), e, c);
+      const late = lateWeeks(e).length, b = empBalances(e), lim = L.limitLevel(L.debt(e, db.weeks[e.id] ?? {}, db.holidays), e, c);
       return `<div class="person" data-id="${esc(e.id)}">
         <span class="avatar">${esc(initials(e.name))}</span>
-        <span class="pinfo"><b>${esc(e.name)}${lim ? ` <span class="kind k-${lim === 'hard' ? 'bad' : 'warn'}">${lim === 'hard' ? 'Hard debt limit' : 'Debt warning'}</span>` : ''}</b>
+        <span class="pinfo"><b>${esc(e.name)}${lim ? ` <span class="kind k-${lim === 'hard' ? 'bad' : 'warn'}">${lim === 'hard' ? 'Hard debt limit' : 'Debt warning'}</span>` : ''} <span data-live="${esc(e.id)}"></span></b>
           <small>${terms(L.currentContract(e))} · since ${longDate(L.startOf(e))}${(next => (next ? ` · ${terms(next)} from ${longDate(next.from)}` : ''))(L.contracts(e).find(c => c.from > L.today()))}</small>
-          <small>Left: ${fmtH(b.vacation)} vacation · ${fmtH(b.illness)} illness${b.free ? ` · ${fmtH(b.free)} free` : ''}</small></span>
+          <small>Left: ${fmtH(b.vacation)} vacation · ${fmtH(b.illness)} illness${b.free ? ` · ${fmtH(b.free)} free` : ''}</small>
+          ${late ? `<button class="btn link late" data-act="late">${late} week${late > 1 ? 's' : ''} not submitted</button>` : ''}</span>
         <button class="btn sm" data-act="copy">${ico('copy')} Copy code</button>
         <button class="btn sm" data-act="edit">Edit</button>
         <button class="btn sm primary" data-act="open">Timesheets</button>
       </div>`;
     }).join('') || '<div class="empty-sm">No employees yet: add one, then send them their connection code.</div>'}
     </div>`;
+  renderLive();
   if (!companyDirty) renderCompany($('#homeCompany'));
 }
 
@@ -1227,6 +1351,7 @@ function peopleClick(e) {
   if (act === 'open') { empId = emp.id; render(); }
   if (act === 'copy') { call('copy', connCode(emp)); toast(`Connection code for ${emp.name} copied`, 'good'); }
   if (act === 'edit') editEmployee(emp);
+  if (act === 'late') openLate(e.target.closest('[data-act]'), emp);
   if (act === 'add') editEmployee();
   if (act === 'give') openGiveHours();
 }
@@ -1589,6 +1714,7 @@ function promptModal(title, label, okLabel, value = '', max = 2000) {
 function popover(anchor, html, { wide = false } = {}) {
   const p = $('#pop');
   p.innerHTML = html;
+  p.onclick = p.oncontextmenu = null; // the previous popover's
   p.className = `pop${wide ? ' wide' : ''}`;
   p.hidden = false;
   const r = anchor.getBoundingClientRect();

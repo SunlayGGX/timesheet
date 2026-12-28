@@ -90,11 +90,17 @@ test('pull, push, day-by-day submission, merge rules, employer review', async t 
   assert.match((await put({ entries: [mon, tue, { ...sick, minutes: 240 }] })).body.error, /weekdays/);
   delete db.data.settings.weekDays;
 
-  // goals: each side edits its own part
-  db.data.weeks.e1['2026-12-07'].goals = { week: { employer: 'Ship v2', employee: '' }, days: { '2026-12-10': { employer: 'Demo', employee: '' } } };
-  const goals = { week: { employer: 'hacked', employee: 'Finish tests' }, days: { '2026-12-10': { employer: 'x', employee: 'Rehearse' } } };
-  const g = (await put({ entries: [mon, tue], goals })).body.week.goals;
-  assert.deepEqual(g, { week: { employer: 'Ship v2', employee: 'Finish tests' }, days: { '2026-12-10': { employer: 'Demo', employee: 'Rehearse' } } });
+  // goals: each side edits its own part, this week or later
+  const thisWeek = L.mondayOf(L.today()), pastWeek = L.addDays(thisWeek, -7);
+  for (const [w, over] of [[thisWeek, false], [pastWeek, true]]) {
+    const thu = L.addDays(w, 3), week = (db.data.weeks.e1[w] ??= { entries: [] });
+    week.goals = { week: { employer: 'Ship v2', employee: 'Old' }, days: { [thu]: { employer: 'Demo', employee: '' } } };
+    const was = structuredClone(week.goals), goals = { week: { employer: 'hacked', employee: 'Finish tests' }, days: { [thu]: { employer: 'x', employee: 'Rehearse' } } };
+    const g = (await put({ entries: [], goals }, w)).body;
+    assert.equal(g.goalsIgnored, over);
+    assert.deepEqual(g.week.goals, over ? was : { week: { employer: 'Ship v2', employee: 'Finish tests' }, days: { [thu]: { employer: 'Demo', employee: 'Rehearse' } } });
+  }
+  assert.equal((await put({ entries: [], goals: db.data.weeks.e1[pastWeek].goals }, pastWeek)).body.goalsIgnored, false); // unchanged: nothing to say
 
   // vacation: notice period, cancel, approval fills working days (not the weekend, not holidays) and the employee can't remove it
   const soon = L.addDays(L.today(), 3), later = L.mondayOf(L.addDays(L.today(), 40));
@@ -116,6 +122,35 @@ test('pull, push, day-by-day submission, merge rules, employer review', async t 
   server.broadcast();
   while (!(await stream.next()).done);
   assert.equal((await req('GET', '/api/me')).status, 401);
+});
+
+test('live: who is connected and their timer; asking to submit reaches only apps that understand it', async t => {
+  const db = { data: { employees: [{ id: 'e1', name: 'Ana', token: 'token-one', contractHours: 40, startDate: '2026-11-02' }, { id: 'e2', name: 'Bob', token: 'token-two', contractHours: 40, startDate: '2026-11-02' }],
+    weeks: {}, grants: [], requests: [], settings: {} }, save() {} };
+  let changes = 0;
+  const server = createServer(db, cert, { onLive: () => changes++ });
+  t.after(() => { server.close(); server.closeAllConnections(); });
+  const url = await listen(server);
+  const req = (token, method, path, body) => employerRequest({ url, token, fingerprint: pin }, method, path, { body });
+  const until = async ok => { for (let i = 0; !ok() && i < 100; i++) await new Promise(r => setTimeout(r, 20)); assert.ok(ok()); };
+  assert.deepEqual(server.live(), {});
+
+  const ana = await req('token-one', 'GET', '/api/events?timer=running'), bob = await req('token-two', 'GET', '/api/events'); // Bob: before 0.6.0
+  let got = '';
+  ana.setEncoding('utf8').on('data', c => { got += c; });
+  bob.resume();
+  assert.deepEqual(server.live(), { e1: 'running', e2: 'old' });
+  assert.equal((await json(await req('token-one', 'PUT', '/api/timer', { timer: 'paused' }))).status, 200);
+  assert.equal((await json(await req('token-one', 'PUT', '/api/timer', { timer: '<b>' }))).status, 400);
+  assert.deepEqual(server.live(), { e1: 'paused', e2: 'old' });
+  server.ask('e1', '2026-12-07');
+  await until(() => got.includes('ask: 2026-12-07\n\n'));
+  assert.ok(!got.split('\n').some(l => l.startsWith('data: ') && l.includes('ask:'))); // an older app would read data lines as a snapshot
+
+  const before = changes;
+  ana.destroy();
+  await until(() => !server.live().e1); // closed: not known anymore
+  assert.ok(changes > before);
 });
 
 test('approved vacation follows the contract in force on each day', () => {

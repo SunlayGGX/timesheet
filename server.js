@@ -46,9 +46,14 @@ const snapshot = (db, emp, holidays = {}) => {
   };
 };
 
-// hooks.onChange: the database changed. hooks.holidays(): the company calendar, date -> { name, kind }.
-function createServer(db, { key, cert }, { onChange = () => {}, holidays = () => ({}) } = {}) {
-  const streams = new Set(); // open /api/events connections: { token, res }
+const TIMER = ['off', 'running', 'paused'];
+
+// hooks.onChange: the database changed. hooks.onLive: who is connected, or a timer, changed.
+// hooks.holidays(): the company calendar, date -> { name, kind }.
+function createServer(db, { key, cert }, { onChange = () => {}, onLive = () => {}, holidays = () => ({}) } = {}) {
+  // Open /api/events connections: { token, res, timer }. timer: one of TIMER, or 'old' (app before 0.6.0: can't tell its
+  // timer nor be asked to submit). Never stored.
+  const streams = new Set();
 
   // Push every connected employee their current data. Streams whose code was revoked are closed.
   const broadcast = () => {
@@ -58,6 +63,20 @@ function createServer(db, { key, cert }, { onChange = () => {}, holidays = () =>
       else { s.res.end(); streams.delete(s); }
     }
   };
+  // Connected employees: id -> their timer.
+  const live = () => {
+    const out = {};
+    for (const s of streams) {
+      const emp = db.data.employees.find(e => e.token === s.token);
+      if (emp) out[emp.id] = s.timer;
+    }
+    return out;
+  };
+  // Asks a connected employee to submit a week. An "ask:" line and not "data:", which older apps read as a snapshot.
+  const ask = (empId, ws) => {
+    const token = db.data.employees.find(e => e.id === empId)?.token;
+    for (const s of streams) if (s.token === token) s.res.write(`ask: ${ws}\n\n`);
+  };
   const heartbeat = setInterval(() => { for (const s of streams) s.res.write(': ping\n\n'); }, 25000);
   heartbeat.unref();
 
@@ -66,16 +85,25 @@ function createServer(db, { key, cert }, { onChange = () => {}, holidays = () =>
     try {
       const emp = findEmployee(db.data, req.headers.authorization);
       if (!emp) return send(401, { error: 'This connection code is not valid anymore. Ask your employer for a new one.' });
-      const { pathname } = new URL(req.url, 'http://localhost');
+      const { pathname, searchParams } = new URL(req.url, 'http://localhost');
 
       if (req.method === 'GET' && pathname === '/api/me') return send(200, snapshot(db, emp, holidays()));
 
       if (req.method === 'GET' && pathname === '/api/events') { // first message is the full pull, then pushes
         res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache', connection: 'keep-alive' });
-        const s = { token: emp.token, res };
+        const timer = searchParams.get('timer'), s = { token: emp.token, res, timer: timer === null ? 'old' : TIMER.includes(timer) ? timer : 'off' };
         streams.add(s);
-        res.on('close', () => streams.delete(s));
-        return res.write(`data: ${JSON.stringify(snapshot(db, emp, holidays()))}\n\n`);
+        res.on('close', () => { streams.delete(s); onLive(); });
+        res.write(`data: ${JSON.stringify(snapshot(db, emp, holidays()))}\n\n`);
+        return onLive();
+      }
+
+      if (req.method === 'PUT' && pathname === '/api/timer') {
+        const { timer } = await readBody(req);
+        if (!TIMER.includes(timer)) return send(400, { error: 'Unknown timer state' });
+        for (const s of streams) if (s.token === emp.token) s.timer = timer;
+        onLive();
+        return send(200, {});
       }
 
       const changed = () => { db.save(); onChange(); broadcast(); };
@@ -105,7 +133,8 @@ function createServer(db, { key, cert }, { onChange = () => {}, holidays = () =>
       }
 
       // The employee app sends the week as it wants it: its lines, its goals, and how far it is submitted
-      // (submittedThrough lower than before = recall). Approved days, vacation lines and the employer's goals are kept.
+      // (submittedThrough lower than before = recall). Approved days, vacation lines and the employer's goals are kept,
+      // and so are all the goals of a past week.
       const m = /^\/api\/weeks\/([\d-]+)$/.exec(pathname);
       if (!m || !L.isWeekStart(m[1]) || req.method !== 'PUT') return send(404, { error: 'Not found' });
       const ws = m[1], end = L.addDays(ws, 6);
@@ -141,22 +170,28 @@ function createServer(db, { key, cert }, { onChange = () => {}, holidays = () =>
       if (through) doc.submittedThrough = through;
       else { delete doc.submittedThrough; delete doc.submittedAt; }
 
-      const text = v => (typeof v === 'string' ? v.slice(0, 500) : '');
-      const g = body.goals ?? {}, og = old.goals ?? {};
-      doc.goals = { week: { employer: og.week?.employer ?? '', employee: text(g.week?.employee) }, days: {} };
+      const text = v => (typeof v === 'string' ? v.slice(0, L.GOAL_MAX) : '');
+      const og = old.goals ?? {}, past = L.isPastWeek(ws);
+      let goalsIgnored = false;
+      const merge = (was, now) => { // the employer's part as stored, the employee's as sent
+        const kept = was?.employee ?? '', mine = text(now?.employee);
+        if (past && body.goals && mine !== kept) goalsIgnored = true;
+        return { employer: was?.employer ?? '', employee: past ? kept : mine };
+      };
+      doc.goals = { week: merge(og.week, body.goals?.week), days: {} };
       for (const d of L.weekDays(ws)) {
-        const employer = og.days?.[d]?.employer ?? '', employee = text(g.days?.[d]?.employee);
-        if (employer || employee) doc.goals.days[d] = { employer, employee };
+        const slot = merge(og.days?.[d], body.goals?.days?.[d]);
+        if (slot.employer || slot.employee) doc.goals.days[d] = slot;
       }
       doc.status = L.weekStatus(doc);
       weeks[ws] = doc;
       changed();
-      send(200, { week: doc, ignored });
+      send(200, { week: doc, ignored, goalsIgnored });
     } catch (e) {
       send(e.status || 500, { error: e.message });
     }
   });
-  server.broadcast = broadcast;
+  Object.assign(server, { broadcast, live, ask });
   return server;
 }
 
